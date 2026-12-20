@@ -1,0 +1,184 @@
+.post.CHAT {
+  --accent: #c1eade;
+  background: linear-gradient(90deg, #00e58f09, transparent);
+}
+.CHAT .avatar {
+  border-radius: 50%;
+}
+.post .reply {
+  max-width: 100%;
+}
+.post .viewerName {
+  color: #e0eee9;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.post .viewerBadge {
+  color: #8fdac1;
+  text-transform: uppercase;
+  font: 600 9px var(--mono);
+}
+.post .viewerTarget {
+  font: 600 11px var(--mono);
+}
+.feed .composer {
+  flex: none;
+  border-top: 1px solid var(--active);
+  background: #0e1015;
+  padding: 8px clamp(10px, 1vw, 16px) 13px;
+}
+.composer .composerMode,
+.composer form {
+  display: flex;
+  align-items: stretch;
+  gap: 7px;
+}
+.composer .composerMode {
+  align-items: center;
+  margin-bottom: 8px;
+  gap: 16px;
+}
+.composerMode button {
+  font: 650 11px var(--sans);
+  letter-spacing: 0.03em;
+  height: 29px;
+  white-space: nowrap;
+  color: var(--sub);
+}
+.composerMode button[aria-pressed='true'] {
+  color: var(--green);
+}
+.composerMode .chatNick {
+  display: flex;
+  gap: 5px;
+  padding: 0 6px;
+  align-items: center;
+  margin-left: auto;
+  width: min(105px, 30%);
+  min-width: 0;
+  color: var(--sub);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.chatNick:focus-within {
+  border-color: var(--green);
+}
+.chatNick input {
+  font: 500 11px var(--mono);
+  color: var(--text);
+  height: 26px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+}
+.composer .checker {
+  padding: 0;
+  border: 0;
+}
+.chatForm .chatRecipient {
+  display: flex;
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--active);
+  border-radius: 4px;
+  align-items: center;
+  color: var(--accent, #c0c6d0);
+}
+.chatRecipient select {
+  appearance: none;
+  font: 600 11px var(--mono);
+  padding: 0 22px 0 8px;
+  border-radius: 3px;
+  align-self: stretch;
+}
+.chatRecipient option {
+  color: var(--text);
+}
+.chatRecipient svg {
+  position: absolute;
+  right: 6px;
+  pointer-events: none;
+  color: var(--sub);
+}
+.composer .chatForm .primary {
+  width: 37px;
+  padding: 0;
+}
+.chatForm .primary:disabled {
+  opacity: 1;
+  background: #183328;
+  color: #65b99a;
+  cursor: default;
+}
+.composer .chatError {
+  font-size: 12px;
+  margin-top: 7px;
+  color: var(--red);
+}
+@media (max-width: 1160px), (max-height: 800px) {
+  .feed .composer {
+    padding: 6px 10px 10px;
+  }
+  .composer .composerMode {
+    gap: 12px;
+    margin-bottom: 6px;
+  }
+  .composerMode button {
+    font-size: 10px;
+    gap: 4px;
+  }
+  .composer form input {
+    font-size: 12px;
+    padding: 0 8px;
+  }
+}
+@media (max-width: 980px) {
+  .composerMode button {
+    height: 35px;
+    font-size: 11px;
+  }
+  .chatNick input {
+    height: 30px;
+  }
+  .composer form input {
+    font-size: 14px;
+  }
+  .composer .chatForm .primary {
+    width: 40px;
+    height: 40px;
+  }
+}
+@media (max-width: 390px) {
+  .composer .composerMode {
+    gap: 10px;
+  }
+  .composerMode button {
+    font-size: 10px;
+  }
+  .composer .chatForm {
+    gap: 5px;
+  }
+  .composer form input {
+    font-size: 12px;
+  }
+  .post .viewerBadge {
+    padding-inline: 3px;
+    font-size: 8.5px;
+  }
+  .post .viewerTarget {
+    font-size: 10px;
+  }
+}
+
+#chatPublic {
+  display: none;
+  font: 500 11px var(--sans);
+  color: var(--sub);
+  margin-top: 7px;
+}
+.composer:focus-within #chatPublic {
+  display: block;
+}

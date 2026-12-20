@@ -1,0 +1,756 @@
+/* Keep the viewer row on the same measurement grid as the four drivers. */
+@media (min-width: 981px) {
+  main {
+    grid-template-rows: auto auto minmax(244px, 38.6%) minmax(0, 1fr);
+  }
+  .standing {
+    padding-block: 11px 9px;
+  }
+  .identity .avatar {
+    width: 40px;
+    height: 40px;
+  }
+  .tableHead {
+    height: 41px;
+  }
+}
+@media (min-width: 981px) and (max-height: 810px) {
+  main {
+    grid-template-rows: auto auto minmax(226px, 37.5%) minmax(0, 1fr);
+  }
+  .standing {
+    padding-block: 7px;
+  }
+  .identity .avatar {
+    width: 34px;
+    height: 34px;
+  }
+  .spark {
+    height: 33px;
+  }
+  .tableHead {
+    height: 37px;
+  }
+}
+.playerBar,
+.playerBar .me,
+.playerBar .myEquity,
+.playerActions,
+.betControls,
+.betLocked,
+.betRow,
+.dialogActions,
+.notices {
+  display: flex;
+  align-items: center;
+}
+.playerBar {
+  flex: none;
+  min-height: 45px;
+  padding: 6px clamp(11px, 1.12vw, 22px);
+  gap: clamp(12px, 1.55vw, 30px);
+  background: linear-gradient(95deg, #00e58f0d, transparent 58%), var(--panel);
+  border-left: 2px solid var(--green);
+  color: var(--sub);
+  font: 500 11px var(--sans);
+  white-space: nowrap;
+}
+.playerBar .me {
+  color: var(--green);
+  font: 700 14px var(--sans);
+  gap: 8px;
+  letter-spacing: 0.02em;
+}
+.playerBar .me b {
+  font: 650 12px var(--mono);
+  letter-spacing: -0.03em;
+  padding: 3px 6px;
+  background: #00e58f10;
+  border-radius: 3px;
+}
+.playerBar .me small {
+  color: #82b4a1;
+  font-size: 11px;
+}
+.myEquity {
+  gap: 12px;
+  font: 500 11.5px var(--mono);
+}
+.myEquity strong {
+  color: var(--text);
+  font-size: 15px;
+  letter-spacing: -0.03em;
+}
+.myEquity b {
+  font-size: 12px;
+}
+.spendable,
+.myOpen {
+  border-left: 1px solid var(--active);
+  padding-left: clamp(12px, 1.55vw, 30px);
+}
+.spendable b,
+.myOpen b {
+  font: 600 11.5px var(--mono);
+  color: var(--text);
+  margin-left: 3px;
+}
+.myOpen {
+  text-transform: none;
+  font-weight: 500;
+  gap: 2px;
+}
+.myOpen b {
+  color: var(--green);
+}
+.playerActions {
+  margin-left: auto;
+  gap: 14px;
+}
+.playerActions button,
+.copyTrade,
+.betControls button,
+.sellTrade,
+.betLocked,
+.points {
+  min-height: 24px;
+  padding: 0 7px;
+  font: 650 10.5px var(--sans);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  gap: 5px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.playerActions .shareRank {
+  height: 28px;
+  padding: 0 10px;
+  color: var(--green);
+  background: #00e58f0b;
+  border-color: #00e58f32;
+}
+.playerActions .resetPlayer {
+  border: 0;
+  padding: 0 2px;
+}
+.playerActions .shareRank:hover {
+  background: #00e58f19;
+}
+.copyTrade {
+  color: #d8e6f4;
+  background: #e6f0ff08;
+  border-color: #e6f0ff22;
+  text-transform: none;
+  font-size: 11px;
+}
+.copyTrade:hover:enabled {
+  color: var(--green);
+  border-color: #00e58f55;
+  background: #00e58f10;
+}
+.copyTrade:disabled,
+.betControls button:disabled {
+  cursor: not-allowed;
+}
+.details .copyTrade {
+  margin-left: 5px;
+  min-height: 21px;
+  font-size: 10.5px;
+}
+.sellTrade,
+.betControls button.down {
+  color: var(--red);
+  background: #ff4d6a0d;
+  border-color: #ff4d6a33;
+}
+.betControls button.up {
+  color: var(--green);
+  background: #00e58f0b;
+  border-color: #00e58f33;
+}
+.betControls button:hover:enabled,
+.sellTrade:hover {
+  border-color: currentColor;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.sellTrade {
+  padding-inline: 15px;
+  min-width: 75px;
+}
+.betControls {
+  gap: 5px;
+  justify-content: flex-end;
+}
+.betControls button {
+  gap: 4px;
+}
+.betLocked {
+  justify-content: center;
+  min-width: 118px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  font: 600 11px var(--mono);
+}
+.stale {
+  display: block;
+  color: #ffbb5c;
+  font: 550 9px var(--sans);
+}
+.betAction,
+.tradeAction {
+  width: 1%;
+  text-align: right;
+}
+.agentTable :is(th, td) {
+  padding-inline: 6px;
+}
+.agentTable :is(th, td):first-child {
+  padding-left: 16px;
+}
+.agentTable :is(th, td):last-child {
+  padding-right: 16px;
+}
+.agentTable th small {
+  font: 500 10px var(--mono);
+  color: #99a7b9;
+}
+.agentTable th:nth-last-child(2) {
+  text-align: center;
+}
+.findTrade {
+  color: var(--green);
+  font-size: 11px;
+  display: block;
+  margin: 10px auto;
+}
+.points {
+  font: 650 11px var(--mono);
+  color: #ffd27c;
+  background: #ffb9370c;
+  border-color: #ffb93728;
+  min-height: 21px;
+  gap: 5px;
+}
+.points:hover {
+  color: #ffdc94;
+  border-color: #ffb93788;
+}
+.playerDialog {
+  width: min(394px, 93vw);
+  letter-spacing: normal;
+  color: var(--text);
+  font: 14px var(--sans);
+  text-transform: none;
+  white-space: normal;
+}
+.playerDialog section {
+  padding: 21px;
+}
+.playerDialog h2 {
+  justify-content: space-between;
+  margin-bottom: 17px;
+  font-size: 14px;
+  letter-spacing: 0;
+  white-space: normal;
+}
+.playerDialog h2 button {
+  margin-left: auto;
+  color: var(--sub);
+}
+.playerDialog h2 button svg {
+  color: inherit;
+}
+.playerDialog h3 {
+  font-size: 13px;
+  border-top: 1px solid var(--edge);
+  margin-top: 17px;
+  padding-top: 15px;
+}
+.playerDialog p,
+.playerDialog small {
+  color: var(--sub);
+  line-height: 1.55;
+  font-size: 13px;
+  margin: 9px 0;
+}
+.playerDialog small {
+  display: block;
+  font: 500 11px var(--mono);
+  margin: 14px 0 0;
+}
+.playerDialog section > b {
+  color: #ffcf74;
+  font: 600 12px var(--mono);
+}
+.betRow {
+  font: 500 12px var(--mono);
+  gap: 10px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--edge);
+}
+.betRow span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.betRow strong {
+  margin-left: auto;
+}
+.dialogActions {
+  justify-content: flex-end;
+  gap: 16px;
+  margin-top: 18px;
+  font: 600 12px var(--sans);
+}
+.notices {
+  position: fixed;
+  right: 20px;
+  top: 55px;
+  z-index: 10;
+  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.notices > * {
+  background: #101820;
+  border: 1px solid var(--active);
+  box-shadow: 0 8px 20px #0005;
+  font: 600 12px var(--mono);
+  border-radius: 5px;
+  padding: 11px 14px;
+  animation: appear 0.24s ease;
+  pointer-events: none;
+}
+.notices span {
+  padding: 7px 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.notices .up {
+  border-left: 2px solid var(--green);
+}
+.notices .down {
+  border-left: 2px solid var(--red);
+}
+@media (max-width: 1320px) {
+  .playerActions .resetPlayer span,
+  .betControls button svg {
+    display: none;
+  }
+  .agentTable :is(th, td) {
+    padding-inline: 4px;
+  }
+  .agentTable :is(th, td):first-child {
+    padding-left: 10px;
+  }
+  .agentTable :is(th, td):last-child {
+    padding-right: 10px;
+  }
+  .tableHead .tabStrip {
+    gap: 17px;
+  }
+  .playerBar {
+    gap: 14px;
+  }
+  .playerActions {
+    gap: 10px;
+  }
+  .myEquity {
+    gap: 8px;
+  }
+  .spendable,
+  .myOpen {
+    padding-left: 12px;
+  }
+}
+@media (min-width: 981px) and (max-width: 1300px), (min-width: 761px) and (max-width: 926px) {
+  .agentTable :is(th, td):nth-child(7),
+  .agentTable .token svg:last-child,
+  .agentTable .copyTrade svg,
+  .agentTable th small,
+  .spendable {
+    display: none;
+  }
+  .agentTable td:nth-child(6) span {
+    display: block;
+  }
+  .tableHead .longTab {
+    display: none;
+  }
+  .tableHead .shortTab {
+    display: inline;
+  }
+  .agentTable th {
+    font-size: 9px;
+    letter-spacing: 0;
+  }
+  .betControls button,
+  .copyTrade {
+    padding: 0 5px;
+  }
+  .agentTable td {
+    font-size: 11px;
+  }
+  .agentTable .agentBadge {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .agentTable .coin {
+    width: 17px;
+  }
+  .agentTable .token {
+    gap: 3px;
+  }
+  .betLocked {
+    min-width: 85px;
+  }
+  .playerActions .shareRank {
+    padding: 0 6px;
+  }
+  .playerBar {
+    gap: 10px;
+  }
+}
+@media (max-width: 980px) {
+  .layout:not([data-page='0']) .playerBar {
+    display: none;
+  }
+  .points {
+    font-size: 10px;
+    padding-inline: 5px;
+    min-height: 21px;
+  }
+  .points svg:first-child {
+    width: 12px;
+  }
+  .notices {
+    bottom: auto;
+    top: 56px;
+    right: 10px;
+    max-width: calc(100vw - 20px);
+  }
+  .tableHead .tabStrip {
+    gap: 16px;
+  }
+  .myOpen {
+    min-height: 28px;
+  }
+}
+@media (max-width: 760px) {
+  .playerBar {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 5px 13px;
+    padding: 7px 10px;
+    min-height: 68px;
+  }
+  .playerBar .me {
+    gap: 5px;
+    font-size: 12px;
+  }
+  .playerBar .me svg {
+    width: 19px;
+  }
+  .playerBar .me b,
+  .playerBar .me small {
+    font-size: 10px;
+  }
+  .playerBar .me b {
+    padding: 3px 4px;
+  }
+  .myEquity {
+    grid-column: 2/-1;
+    gap: 9px;
+    justify-content: flex-end;
+    font-size: 10px;
+  }
+  .myEquity strong {
+    font-size: 13px;
+  }
+  .myEquity b {
+    font-size: 10.5px;
+  }
+  .spendable {
+    grid-column: 1/3;
+    grid-row: 2;
+    border: none;
+    padding: 0;
+    font-size: 10px;
+  }
+  .spendable b {
+    font-size: 10px;
+  }
+  .myOpen {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: center;
+    margin-left: 12px;
+  }
+  .playerActions {
+    grid-column: 3;
+    grid-row: 2;
+    gap: 7px;
+  }
+  .playerActions .shareRank {
+    padding-inline: 7px;
+    font-size: 10px;
+    height: 27px;
+  }
+  .playerActions .resetPlayer {
+    min-width: 27px;
+    min-height: 27px;
+  }
+  .tableHead .longTab {
+    display: none;
+  }
+  .tableHead .shortTab {
+    display: inline;
+  }
+  .tableHead .tabStrip {
+    gap: 14px;
+  }
+  .agentTable :is(th, td),
+  .agentTable :is(th, td):first-child,
+  .agentTable :is(th, td):last-child {
+    padding: 0;
+  }
+  td.tradeAction,
+  td.betAction {
+    grid-row: 3;
+    width: 100%;
+    text-align: left;
+  }
+  td.tradeAction {
+    grid-column: 1/3;
+  }
+  td.betAction {
+    grid-column: 3/5;
+  }
+  .tradeAction button,
+  .betControls button,
+  .betLocked {
+    min-height: 30px;
+  }
+  .betControls button {
+    min-width: 62px;
+  }
+  .betControls button svg {
+    display: block;
+  }
+  .personalTable .tradeAction {
+    grid-column: 1/-1;
+  }
+  .personalTable .sellTrade {
+    width: 100%;
+  }
+  .tableHead {
+    height: 42px;
+  }
+  .tableHead button {
+    white-space: nowrap;
+  }
+  .statusBar .sol {
+    margin-left: auto;
+  }
+  .statusBar > span:last-child {
+    margin-left: 0;
+  }
+  .statusBar .points {
+    gap: 4px;
+  }
+}
+@media (max-width: 510px) {
+  .playerBar {
+    column-gap: 6px;
+  }
+  .playerBar .myOpen {
+    justify-self: end;
+    margin: 0;
+    padding-left: 9px;
+  }
+  .spendable {
+    width: max-content;
+  }
+  .myEquity {
+    gap: 7px;
+  }
+  .tableHead .tabStrip {
+    gap: 11px;
+  }
+}
+@media (max-width: 410px) {
+  .tableHead .tabStrip button {
+    font-size: 10px;
+  }
+  .tableHead .tabStrip {
+    gap: 9px;
+  }
+  .tabStrip b {
+    padding-inline: 3px;
+  }
+  .playerBar .shareRank span {
+    display: none;
+  }
+  .playerBar .shareRank {
+    width: 34px;
+  }
+  .playerBar .myOpen {
+    justify-self: center;
+    margin-left: 30px;
+  }
+  .statusBar > span:first-child {
+    display: none;
+  }
+  .statusBar .points svg:last-child {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  .tableHead .tabStrip {
+    gap: 7px;
+  }
+  .tableHead .tabStrip button {
+    font-size: 9px;
+  }
+  .myEquity {
+    gap: 5px;
+    font-size: 9.5px;
+  }
+  .myEquity strong {
+    font-size: 11px;
+  }
+  .myEquity b {
+    font-size: 10px;
+  }
+  .statusBar .sol svg {
+    display: none;
+  }
+  .statusBar .points {
+    font-size: 9px;
+    gap: 3px;
+  }
+  .betControls button {
+    min-width: 58px;
+  }
+  .tradeAction button {
+    padding-inline: 6px;
+  }
+}
+
+.token span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 12ch;
+  font-size: inherit;
+}
+.mobileStake {
+  display: none;
+}
+@media (min-width: 981px) and (max-width: 1120px) {
+  .agentTable .token span {
+    max-width: 9ch;
+  }
+}
+@media (max-width: 760px) {
+  .layout[data-page='0'] main {
+    height: auto;
+    min-height: 100%;
+  }
+  .layout[data-page='0'] .terminal {
+    flex: 1 0 auto;
+  }
+  .layout[data-page='0'] .tableScroll {
+    overflow: visible;
+  }
+  .tableHead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--panel);
+  }
+  .token {
+    max-width: 100%;
+  }
+  .terminal td:nth-child(2) {
+    grid-column: 2/3;
+  }
+  .terminal td:nth-child(6) span {
+    display: block;
+  }
+  .terminal td:nth-child(7) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .betAction .betControls {
+    position: relative;
+  }
+  .mobileStake {
+    display: block;
+    color: var(--sub);
+    font: 500 10px var(--mono);
+  }
+  .agentTable td.betAction {
+    grid-column: 2/5;
+    justify-self: end;
+    width: max-content;
+  }
+  .tradeAction button,
+  .betControls button,
+  .betLocked {
+    min-height: 33px;
+  }
+}
+@media (max-width: 360px) {
+  .mobileStake {
+    font-size: 9px;
+  }
+  .betControls button {
+    min-width: 52px;
+    padding-inline: 5px;
+  }
+  .betControls button svg {
+    display: none;
+  }
+  .tableHead {
+    padding-inline: 7px;
+  }
+}
+
+@media (min-width: 761px) {
+  .tableScroll {
+    container-type: inline-size;
+  }
+  @container (max-width:970px) {
+    .agentTable :is(th, td) {
+      padding-inline: 4px;
+    }
+    .agentTable :is(th, td):nth-child(7) {
+      display: none;
+    }
+    .agentTable .token span {
+      max-width: 10ch;
+    }
+    .agentTable .betControls button svg {
+      display: none;
+    }
+  }
+  @container (max-width:740px) {
+    .agentTable :is(th, td):nth-child(5) {
+      display: none;
+    }
+    .agentTable .token span {
+      max-width: 8ch;
+    }
+    .agentTable .copyTrade {
+      padding-inline: 4px;
+      font-size: 10px;
+    }
+    .historyTable .token span,
+    .personalTable .token span {
+      max-width: 9ch;
+    }
+  }
+}
