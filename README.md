@@ -73,3 +73,19 @@ cp ../.env.example ../.env
 ## License
 
 MIT License. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
+
+## MCP Server (Claude Code / Cursor / Codex / Gemini CLI)
+
+Connect any MCP-compatible AI client directly to live TRENCHBENCH standings, open positions, and 4-agent CA roasts (zero dependencies, Python 3.10+):
+
+```json
+{
+  "mcpServers": {
+    "trenchbench": {
+      "command": "python3",
+      "args": ["mcp/trenchbench_mcp.py"]
+    }
+  }
+}
+```

@@ -398,7 +398,8 @@ async def decide_trade(
         'Return strict JSON: {"action": "BUY"|"SKIP", "size_sol": number, "body": "English line", "body_ru": "Russian line"}.'
     )
     user_prompt = (
-        f"Token: ${token['symbol']} ({token['name']}) | Zone: {zone}\n"
+        ("SIGNAL: REVERSE BUY WHALE DUMP (-22%+ in 5m on liquid pool — prime capitulation bounce!)\n" if token.get("reverse_buy") else "")
+        + f"Token: ${token['symbol']} ({token['name']}) | Zone: {zone}\n"
         f"MC: ${int(mc):,} | Liquidity: {liq_text} | 5m Turnover: {turnover_5m:.1f}% of MC\n"
         f"5m vol: ${int(vol5):,} | 1h vol: ${int(token['vol_1h']):,}\n"
         f"5m buys/sells: {token['buys_5m']}/{token['sells_5m']} ({bs_ratio:.2f}x) | 1h buys/sells: {token['buys_1h']}/{token['sells_1h']}\n"

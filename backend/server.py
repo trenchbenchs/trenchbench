@@ -293,6 +293,16 @@ class ArenaService:
         # META: active momentum / volume or PumpIndex migrating dev
         if AGENT_RULES["META"]["min_mc"] <= mc <= 1_500_000 and (vol5 >= 1_500 or buys5 >= 4 or pi.get("dev_migs", 0) >= 1):
             eligible.append("META")
+        # REVERSE BUY (LaserCat-style whale dump bounce): sharp -22%+ 5m capitulation on liquid pool -> priority for FADE
+        is_reverse_buy = (liq >= 25_000 and mc >= 40_000 and vol5 >= 12_000 and chg5 <= -22.0)
+        if is_reverse_buy:
+            token["reverse_buy"] = True
+            rule_f = AGENT_RULES["FADE"]
+            open_f = [p for p in self.engine.positions if p["agent"] == "FADE"]
+            if len(open_f) < rule_f["max_open"] and self.engine.cash["FADE"] >= 0.20 and not any(
+                p.get("mint") == token["mint"] for p in open_f
+            ):
+                return "FADE"
         # FADE: red candles / pullbacks on volatile active coins ($10K-$350K)
         if 10_000 <= mc <= 350_000 and (chg5 <= -1.0 or chg1h <= -3.0) and (vol5 >= 600 or buys5 >= 2):
             eligible.append("FADE")
