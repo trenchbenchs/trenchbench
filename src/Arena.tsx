@@ -3,6 +3,9 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   ExternalLink,
+  Copy,
+  Check,
+  ChartNoAxesColumnIncreasing,
   Trophy,
   SlidersHorizontal,
   Smile,
@@ -19,6 +22,7 @@ import { Chart } from './Chart.tsx'
 import { copy, translateReason, useLang } from './i18n.ts'
 import { DAY } from './series.ts'
 import { windowPoints, drawdowns, winRate } from './telemetry.ts'
+import { percentChange } from './accounting.ts'
 import { Flash } from './Flash.tsx'
 import type { Point } from './types.ts'
 
@@ -90,7 +94,7 @@ function Standings({
           const place = i + 1 + (playerRank <= i + 1 ? 1 : 0)
           const bal = s.balance[id],
             pnl = bal - s.baseline[id],
-            daily = pnl / s.baseline[id]
+            daily = percentChange(bal, s.baseline[id]) / 100
           const last = s.history.find((p) => p.agent === id)
           const status = mood(id, daily, last && s.time - last.closed < 10000 ? profit(last) : 0)
           const MoodIcon = { EUPHORIC: Smile, HUNTING: Scan, BORED: Annoyed, TILTED: Frown }[status]
@@ -118,9 +122,16 @@ function Standings({
                   <h3>{id}</h3>
                   <span title={t.strategies[id]}>{t.strategies[id]}</span>
                 </div>
-                <b className="rank">
-                  {place === 1 && <Trophy size={13} />}#{place}
-                </b>
+                <div className="standingPlace">
+                  <b className="rank">
+                    {place === 1 && <Trophy size={13} />}#{place}
+                  </b>
+                  {!!s.accounting?.rebuys[id] && (
+                    <small className="rekt" title={t.liquidations}>
+                      {s.accounting.rebuys[id]}× REKT
+                    </small>
+                  )}
+                </div>
               </div>
               <div className="balance">
                 <strong>
@@ -164,15 +175,42 @@ function Standings({
   )
 }
 function Token({ p }: { p: Position }) {
-  const url = p.mint
-    ? 'https://pump.fun/coin/' + encodeURIComponent(p.mint)
+  const t = copy[useLang()]
+  const [copyState, setCopyState] = useState<{ mint: string; ok: boolean }>()
+  const mint = p.mint
+  const address = mint && encodeURIComponent(mint)
+  const dex = address
+    ? 'https://dexscreener.com/solana/' + address
     : 'https://dexscreener.com/search?q=' + encodeURIComponent(p.symbol)
+  const copied = copyState?.mint === mint && copyState?.ok
   return (
-    <a className="token" href={url} target="_blank" rel="noopener noreferrer">
-      <Coin symbol={p.symbol} />
-      <span title={p.symbol}>${p.symbol}</span>
-      <ExternalLink size={11} />
-    </a>
+    <div className="tokenLinks">
+      <a className="token" href={dex} target="_blank" rel="noopener noreferrer" title="DexScreener">
+        <Coin symbol={p.symbol} />
+        <span title={p.symbol}>${p.symbol}</span>
+        <ChartNoAxesColumnIncreasing size={12} />
+      </a>
+      {mint && (
+        <>
+          <a className="tokenAction" href={'https://pump.fun/coin/' + address}
+            target="_blank" rel="noopener noreferrer" aria-label="Pump.fun" title="Pump.fun">
+            <ExternalLink size={12} />
+          </a>
+          <button type="button" className="tokenAction" aria-label={copied ? t.caCopied : t.copyCa}
+            title={copyState?.mint === mint && !copyState?.ok ? t.copyCaError : copied ? t.caCopied : mint}
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(mint)
+                setCopyState({ mint, ok: true })
+              } catch {
+                setCopyState({ mint, ok: false })
+              }
+            }}>
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+          </button>
+        </>
+      )}
+    </div>
   )
 }
 function Terminal({

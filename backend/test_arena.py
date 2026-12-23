@@ -1,8 +1,8 @@
-import tempfile
+﻿import tempfile
 import unittest
 from pathlib import Path
 
-from arena_engine import IDS, ArenaEngine
+from arena_engine import IDS, WEEK_MS, ArenaEngine
 
 
 class ArenaEngineTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class ArenaEngineTests(unittest.TestCase):
             t = [1_800_000_000_000]
             db_path = Path(tmp) / "arena.sqlite3"
             eng = ArenaEngine(db_path, now_ms=lambda: t[0])
-            token = {"mint": "Mint111111111111111111111111111111111111111", "symbol": "CLAWD", "mc": 20_000.0}
+            token = {"mint": "Mint111111111111111111111111111111111111111", "symbol": "CLAWD", "mc": 40_000.0}
 
             t[0] += 1000
             pos, buy_ev = eng.open_position("APE", token, 1.0, "First dip. I'm in.")
@@ -38,13 +38,13 @@ class ArenaEngineTests(unittest.TestCase):
 
             # Price pumps 25% -> marked equity = 9.0 + 1.25 = 10.25 SOL
             t[0] += 1000
-            eng.positions[0]["mc"] = 25_000.0
+            eng.positions[0]["mc"] = 50_000.0
             f2 = eng.commit_frame()
             self.assertEqual(f2["balance"]["APE"], 10.25)
 
             # Atomic close
             t[0] += 1000
-            closed, sell_ev = eng.close_position(pos["id"], 25_000.0, "TP Hit", "Taking the bid.")
+            closed, sell_ev = eng.close_position(pos["id"], 50_000.0, "TP Hit", "Taking the bid.")
             self.assertIsNotNone(closed)
             self.assertEqual(sell_ev["gain"], 0.25)
             self.assertEqual(sell_ev["percent"], 25.0)
@@ -67,6 +67,81 @@ class ArenaEngineTests(unittest.TestCase):
             self.assertEqual(len(snap2["history"]), 1)
             eng.db.close()
             eng2.db.close()
+
+    def test_rebuy_accounting_survives_replay_and_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = [1_800_000_000_000]
+            path = Path(tmp) / "arena.sqlite3"
+            eng = ArenaEngine(path, now_ms=lambda: t[0])
+            assert eng.snapshot_payload()["snapshot"]["accounting"]["rebuys"]["APE"] == 0
+            eng.cash["APE"] = 0.1
+            previous = eng.commit_frame()
+            event = eng.liquidate_and_rebuy("APE")
+            frame = eng.commit_frame(feed_added=[event])
+            self.assertEqual(frame["balance"]["APE"], 10.0)
+            self.assertEqual(eng.net_balances()["APE"], 0.0)
+            self.assertLess(previous["time"], event["time"])
+            self.assertLessEqual(event["time"], frame["time"])
+            self.assertEqual(frame["accounting"]["rebuys"]["APE"], 1)
+            self.assertEqual(frame["accounting"]["rebuyLog"], [{"agent": "APE", "time": event["time"]}])
+            self.assertEqual(eng.replay_after(previous["seq"]), [frame])
+            eng.db.close()
+            restored = ArenaEngine(path, now_ms=lambda: t[0])
+            try:
+                self.assertEqual(restored.snapshot_payload()["snapshot"]["accounting"], frame["accounting"])
+            finally:
+                restored.db.close()
+
+    def test_rollover_archives_net_results_and_restarts_at_ten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = [1_800_000_000_000]
+            path = Path(tmp) / "arena.sqlite3"
+            eng = ArenaEngine(path, now_ms=lambda: t[0])
+            eng.cash["APE"] = 0.1
+            event = eng.liquidate_and_rebuy("APE")
+            eng.commit_frame(feed_added=[event])
+            token = {"mint": "mint", "symbol": "TEST", "mc": 40_000.0}
+            position, buy = eng.open_position("APE", token, 1.0, "test")
+            eng.commit_frame(feed_added=[buy])
+            eng.positions[0]["mc"] = 48_000
+            t[0] = eng.season_started + WEEK_MS - 1
+            self.assertFalse(eng.roll_season())
+            last_seq = eng.seq
+            t[0] += 1
+            self.assertTrue(eng.roll_season())
+            self.assertEqual(eng.season, 2)
+            self.assertIsNone(eng.replay_after(last_seq))
+            self.assertEqual(eng.history[0]["id"], position["id"])
+            self.assertEqual(eng.history[0]["reason"], "Season Close")
+            self.assertEqual(eng.snapshot_payload()["snapshot"]["balance"], dict.fromkeys(IDS, 10.0))
+            result = eng.archived_seasons()[0]
+            self.assertEqual(result["standings"][-1], {
+                "agent": "APE", "netSol": 0.2, "wins": 1, "exits": 1, "rebuys": 1,
+            })
+            self.assertFalse(eng.roll_season())
+            eng.db.close()
+            restored = ArenaEngine(path, now_ms=lambda: t[0])
+            try:
+                self.assertEqual(restored.snapshot_payload()["snapshot"]["archivedSeasons"], [result])
+                self.assertEqual(restored.season, 2)
+                self.assertEqual(len(restored.series), 2)
+                self.assertEqual(restored.history[0]["id"], position["id"])
+                self.assertTrue(restored.claim_x_season(1))
+                self.assertFalse(restored.claim_x_season(1))
+            finally:
+                restored.db.close()
+
+    def test_low_market_cap_is_rejected_at_order_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = ArenaEngine(Path(tmp) / "arena.sqlite3")
+            try:
+                for agent, minimum in (("APE", 10_000), ("META", 20_000)):
+                    token = {"mint": agent, "symbol": "SMALL", "mc": minimum - 1}
+                    self.assertEqual(eng.open_position(agent, token, 1, "skip"), (None, None))
+                    token["mc"] = minimum
+                    self.assertIsNotNone(eng.open_position(agent, token, 1, "buy")[0])
+            finally:
+                eng.db.close()
 
     def test_roast_events_order_and_uniqueness(self):
         with tempfile.TemporaryDirectory() as tmp:

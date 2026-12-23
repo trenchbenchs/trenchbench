@@ -1,8 +1,7 @@
 import './styles.css'
-import { useLayoutEffect, useRef, useEffect, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  AudioLines,
   Flame,
   Github,
   Signal,
@@ -17,120 +16,14 @@ import { signed, clock, tone, mc } from './format.ts'
 import { Mark, accent } from './Art.tsx'
 import { Arena } from './Arena.tsx'
 import { Feed } from './Feed.tsx'
-import { copy, setLang, translateBody, translateSide, useLang } from './i18n.ts'
+import { copy, setLang, translateSide, useLang } from './i18n.ts'
 import { BootScreen } from './BootScreen.tsx'
 import { PlayerProvider, Points } from './Player.tsx'
 import './player.css'
-type VoiceProps = { voice: boolean; setVoice: (value: boolean) => void }
+import { netArena } from './accounting.ts'
+import { Season } from './Season.tsx'
 
-function Speech({ s, voice, setVoice }: { s: Snapshot } & VoiceProps) {
-  const lang = useLang()
-  const t = copy[lang]
-
-  const [error, setError] = useState(false)
-  const latest = s.feed[0]
-  const last = useRef(latest.id)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
-
-  const stopAll = () => {
-    if (audioRef.current) {
-      audioRef.current.pause()
-      audioRef.current.src = ''
-      audioRef.current = null
-    }
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel()
-  }
-
-  const sayBrowser = (text: string) => {
-    if (!('speechSynthesis' in window)) {
-      setError(true)
-      setVoice(false)
-      return
-    }
-    window.speechSynthesis.cancel()
-    const msg = new SpeechSynthesisUtterance(text)
-    msg.lang = lang === 'ru' ? 'ru-RU' : 'en-US'
-    msg.rate = 1.08
-    msg.onerror = (e) => {
-      if (!['interrupted', 'canceled'].includes(e.error)) {
-        setError(true)
-        setVoice(false)
-      }
-    }
-    window.speechSynthesis.speak(msg)
-  }
-
-  const speakEvent = (ev: Snapshot['feed'][number]) => {
-    stopAll()
-    const spoken = ev.kind === 'CHAT' ? ev.body : translateBody(ev.body, ev.body_ru, lang)
-    const fallbackText =
-      (ev.kind === 'CHAT' ? ev.nick : ev.agent.toLowerCase()) +
-      '. ' +
-      (ev.kind === 'TRADES' ? translateSide(ev.side, lang) + ' ' + ev.symbol + '. ' : '') +
-      spoken
-    if (s.simulated) {
-      sayBrowser(fallbackText)
-      return
-    }
-    const base = import.meta.env.VITE_ARENA_ORIGIN || location.origin
-    const url = new URL('/api/v1/arena/tts', base)
-    url.searchParams.set('id', String(ev.id))
-    url.searchParams.set('lang', lang)
-    const audio = new Audio(url.toString())
-    audio.volume = 0.95
-    audioRef.current = audio
-    audio.onerror = () => {
-      if (audioRef.current === audio) sayBrowser(fallbackText)
-    }
-    audio.play().catch(() => {
-      if (audioRef.current === audio) sayBrowser(fallbackText)
-    })
-  }
-
-  useEffect(() => {
-    if (voice && last.current !== latest.id) {
-      speakEvent(latest)
-    }
-    last.current = latest.id
-  }, [voice, latest, lang])
-
-  useEffect(() => () => stopAll(), [])
-  useEffect(() => {
-    if (error) {
-      const id = setTimeout(() => setError(false), 4000)
-      return () => clearTimeout(id)
-    }
-  }, [error])
-  return (
-    <>
-      <button
-        className="voice"
-        aria-pressed={voice}
-        aria-label={voice ? t.voiceOn : t.voiceOff}
-        title={voice ? t.voiceOn : t.voiceOff}
-        onClick={() => {
-          if (voice) {
-            setVoice(false)
-            stopAll()
-          } else {
-            setVoice(true)
-            last.current = latest.id
-            speakEvent(latest)
-          }
-        }}
-      >
-        <AudioLines size={16} />
-        <span>{voice ? t.voiceOn : t.voiceOff}</span>
-      </button>
-      {error && (
-        <div role="alert" className="speechError">
-          {t.voiceError}
-        </div>
-      )}
-    </>
-  )
-}
-function Broadcast({ s, roast, ...voice }: { s: Snapshot; roast: () => void } & VoiceProps) {
+function Broadcast({ s, roast }: { s: Snapshot; roast: () => void }) {
   const lang = useLang()
   const t = copy[lang]
   return (
@@ -139,10 +32,7 @@ function Broadcast({ s, roast, ...voice }: { s: Snapshot; roast: () => void } & 
         <Mark />
         TRENCHBENCH
       </h1>
-      <span className="live">
-        <i className="liveDot" />
-        {s.simulated ? t.demoSeason : t.season}
-      </span>
+      <Season s={s} />
       <div className="slot">
         {t.slot} <span>{s.slot.toLocaleString('en-US')}</span>
       </div>
@@ -164,7 +54,6 @@ function Broadcast({ s, roast, ...voice }: { s: Snapshot; roast: () => void } & 
           <Flame size={15} />
           {t.roastCa}
         </button>
-        <Speech s={s} {...voice} />
         <div className="social">
           <a
             aria-label={t.x}
@@ -240,14 +129,14 @@ function Tape({ s }: { s: Snapshot }) {
   )
 }
 function TerminalApp() {
-  const [voice, setVoice] = useState(false)
   const [page, setPage] = useState(0)
   const pages = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     pages.current?.scrollTo(0, 0)
   }, [page])
   const [roastRequest, requestRoast] = useState(0)
-  const s = useArenaStream()
+  const raw = useArenaStream()
+  const s = useMemo(() => netArena(raw), [raw])
   const lang = useLang()
   const t = copy[lang]
   const input = useRef<HTMLInputElement>(null)
@@ -255,8 +144,6 @@ function TerminalApp() {
     <PlayerProvider s={s}>
       <Broadcast
         s={s}
-        voice={voice}
-        setVoice={setVoice}
         roast={() => {
           if (matchMedia('(max-width:980px)').matches) setPage(2)
           requestRoast((n) => n + 1)
@@ -265,7 +152,7 @@ function TerminalApp() {
       <Tape s={s} />
       <div ref={pages} className="layout" data-page={page}>
         <Arena s={s} openChart={() => setPage(1)} />
-        <Feed roastRequest={roastRequest} s={s} input={input} voice={voice} />
+        <Feed roastRequest={roastRequest} s={s} input={input} voice={false} />
       </div>
       <footer className="statusBar">
         <span>

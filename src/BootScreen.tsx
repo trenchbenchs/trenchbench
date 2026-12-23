@@ -53,6 +53,11 @@ export function BootScreen({ children }: { children: ReactNode }) {
               ? t.demoBoot
               : t[ready ? 'online' : phase]}
           </div>
+          {phase === 'retry' && (
+            <button type="button" className="bootRetry" onClick={() => location.reload()}>
+              {t.retryNow}
+            </button>
+          )}
           <div className="progress">
             <i />
           </div>

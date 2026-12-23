@@ -2489,3 +2489,66 @@ dialog::backdrop {
     padding-left: 12px;
   }
 }
+.standingPlace {
+  align-self: flex-start;
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+  margin-left: auto;
+  flex: none;
+}
+.standingPlace .rekt {
+  font: 600 9px var(--mono);
+  color: #fb7185;
+}
+.seasonCountdown {
+  color: var(--sub);
+  border-left: 1px solid rgba(255,255,255,.1);
+  margin-left: 2px;
+  padding-left: 5px;
+  white-space: nowrap;
+}
+.tokenLinks { display: flex; align-items: center; gap: 5px; }
+.tokenAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 20px;
+  min-height: 22px;
+  color: var(--sub);
+}
+.tokenAction:is(:hover, :focus-visible) { color: var(--green); }
+@media (max-width: 760px) {
+  .standingPlace { gap: 1px; }
+  .standingPlace .rekt { font-size: 8px; }
+  .live:has(.seasonCountdown) { gap: 3px; }
+  .live:has(.seasonCountdown) .liveDot { display: none; }
+  .seasonCountdown { font-size: 8px; }
+}
+
+.bootRetry { color: var(--green); padding: 6px 11px; border: 1px solid currentColor; border-radius: 4px; font: 11px var(--mono); }
+.seasonButton { cursor: pointer; }
+.seasonArchive {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(440px, calc(100vw - 28px));
+  max-height: min(540px, calc(100dvh - 28px));
+  overflow: auto;
+  padding: 18px;
+  color: var(--text);
+  background: #0b0d11;
+  border: 1px solid rgba(255,255,255,.14);
+}
+.seasonArchive::backdrop { background: rgba(0,0,0,.7); }
+.seasonArchive header { display: flex; align-items: center; justify-content: space-between; }
+.seasonArchive h2 { font-size: 15px; }
+.seasonArchive header button { padding: 6px; }
+.seasonArchive p, .seasonArchive h3 { margin-top: 15px; white-space: normal; }
+.seasonArchive p { line-height: 1.5; text-transform: none; }
+.seasonArchive small { color: var(--sub); margin-left: 8px; }
+.seasonArchive ol { padding-left: 25px; font: 11px var(--mono); }
+.seasonArchive li { padding: 8px 0; border-top: 1px solid rgba(255,255,255,.07); }
+.seasonArchive li > * { display: inline-block; width: 25%; }
+.seasonArchive li b { color: var(--accent); }

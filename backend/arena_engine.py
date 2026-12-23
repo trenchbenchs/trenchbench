@@ -12,13 +12,15 @@ log = logging.getLogger(__name__)
 
 IDS = ("APE", "META", "BOOMER", "FADE")
 START_SOL = 10.0
+DAY_MS = 86_400_000
+WEEK_MS = 7 * DAY_MS
 
-# Hardcore trenches strategy parameters (aligned with src/agents.ts)
+# Hardcore pro-trencher strategy parameters (fast rotation, sharp risk management)
 AGENT_RULES = {
-    "APE": {"cap": 3.5, "max_open": 4, "tp": 0.45, "sl": -0.28, "max_hold_s": 900},
-    "META": {"cap": 2.8, "max_open": 4, "tp": 0.35, "sl": -0.20, "max_hold_s": 1200},
-    "BOOMER": {"cap": 1.8, "max_open": 3, "tp": 0.22, "sl": -0.12, "max_hold_s": 1800},
-    "FADE": {"cap": 2.5, "max_open": 3, "tp": 0.30, "sl": -0.18, "max_hold_s": 1000},
+    "APE": {"min_mc": 10_000, "cap": 3.5, "max_open": 5, "tp": 0.42, "sl": -0.24, "max_hold_s": 480},
+    "META": {"min_mc": 20_000, "cap": 3.2, "max_open": 5, "tp": 0.36, "sl": -0.18, "max_hold_s": 660},
+    "BOOMER": {"cap": 2.8, "max_open": 4, "tp": 0.28, "sl": -0.14, "max_hold_s": 840},
+    "FADE": {"cap": 3.2, "max_open": 5, "tp": 0.38, "sl": -0.18, "max_hold_s": 600},
 }
 
 
@@ -32,6 +34,8 @@ class ArenaEngine:
         self.db.execute("PRAGMA journal_mode=WAL")
         self._init_schema()
 
+        self.season = 1
+        self.season_started = 0
         self.seq: int = 0
         self.last_time: int = 0
         self.slot: int = 482_768_000
@@ -41,6 +45,8 @@ class ArenaEngine:
         self.cash: dict[str, float] = {a: START_SOL for a in IDS}
         self.wins: dict[str, int] = {a: 0 for a in IDS}
         self.exits: dict[str, int] = {a: 0 for a in IDS}
+        self.rebuys: dict[str, int] = {a: 0 for a in IDS}
+        self.rebuy_log: list[dict[str, Any]] = []
         self.positions: list[dict[str, Any]] = []
         self.history: list[dict[str, Any]] = []
         self.feed: list[dict[str, Any]] = []
@@ -70,6 +76,18 @@ class ArenaEngine:
                 time INTEGER NOT NULL,
                 payload TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS arena_seasons (
+                number INTEGER PRIMARY KEY,
+                result TEXT NOT NULL,
+                series TEXT NOT NULL,
+                post_attempted INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS arena_x_liquidations (
+                event_id INTEGER PRIMARY KEY,
+                agent TEXT NOT NULL,
+                rebuy INTEGER NOT NULL,
+                attempted INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS arena_series (
                 time INTEGER PRIMARY KEY,
                 values_json TEXT NOT NULL
@@ -88,6 +106,8 @@ class ArenaEngine:
         row = self.db.execute("SELECT v FROM arena_state WHERE k='meta'").fetchone()
         if row:
             meta = json.loads(row["v"])
+            self.season = int(meta.get("season", 1))
+            self.season_started = int(meta.get("season_started", 0))
             self.seq = int(meta["seq"])
             self.last_time = int(meta["last_time"])
             self.slot = int(meta.get("slot", self.slot))
@@ -97,6 +117,13 @@ class ArenaEngine:
             self.cash = {a: float(meta["cash"][a]) for a in IDS}
             self.wins = {a: int(meta["wins"][a]) for a in IDS}
             self.exits = {a: int(meta["exits"][a]) for a in IDS}
+            self.rebuys = {a: int((meta.get("rebuys") or {}).get(a, 0)) for a in IDS}
+            self.rebuy_log = list(meta.get("rebuy_log") or [])
+            if not self.rebuy_log and any(self.rebuys.values()):
+                for r in self.db.execute("SELECT payload FROM arena_feed ORDER BY id ASC").fetchall():
+                    e = json.loads(r["payload"])
+                    if (e.get("reply") == "ARENA" or e.get("replyNick") == "ARENA") and str(e.get("body", "")).startswith("LIQUIDATED"):
+                        self.rebuy_log.append({"agent": e["agent"], "time": int(e["time"])})
             self.positions = [
                 json.loads(r["payload"])
                 for r in self.db.execute("SELECT payload FROM arena_positions ORDER BY id DESC").fetchall()
@@ -111,9 +138,14 @@ class ArenaEngine:
             ]
             self.series = [
                 {"time": int(r["time"]), "values": json.loads(r["values_json"])}
-                for r in self.db.execute("SELECT time, values_json FROM arena_series ORDER BY time ASC").fetchall()
+                for r in self.db.execute(
+                    "SELECT time, values_json FROM arena_series WHERE time >= ? ORDER BY time ASC",
+                    (self.season_started,),
+                ).fetchall()
             ]
             if len(self.series) >= 2 and self.feed:
+                if not self.season_started:
+                    self.season_started = self.series[0]["time"]
                 # Ensure series endpoint matches last_time & balance
                 bal = self.balances()
                 if self.series[-1]["time"] != self.last_time:
@@ -124,12 +156,14 @@ class ArenaEngine:
 
         now = int(self._now_ms())
         self.seq = 1
+        self.season_started = now - 60_000
         self.last_time = now
         self.next_pos_id = 1
         self.next_event_id = 2
         self.cash = {a: START_SOL for a in IDS}
         self.wins = {a: 0 for a in IDS}
         self.exits = {a: 0 for a in IDS}
+        self.rebuys = {a: 0 for a in IDS}
         start_vals = {a: START_SOL for a in IDS}
         self.series = [
             {"time": now - 60_000, "values": dict(start_vals)},
@@ -150,8 +184,10 @@ class ArenaEngine:
         self.feed = [boot_event]
         self._persist_all()
 
-    def _persist_all(self) -> None:
+    def _persist_all(self, archived: tuple[dict[str, Any], list[dict[str, Any]]] | None = None) -> None:
         meta = {
+            "season": self.season,
+            "season_started": self.season_started,
             "seq": self.seq,
             "last_time": self.last_time,
             "slot": self.slot,
@@ -161,8 +197,16 @@ class ArenaEngine:
             "cash": self.cash,
             "wins": self.wins,
             "exits": self.exits,
+            "rebuys": self.rebuys,
+            "rebuy_log": self.rebuy_log[-200:],
         }
         with self.db:
+            if archived:
+                result, series = archived
+                self.db.execute(
+                    "INSERT INTO arena_seasons(number, result, series) VALUES (?, ?, ?)",
+                    (result["number"], json.dumps(result), json.dumps(series)),
+                )
             self.db.execute("INSERT OR REPLACE INTO arena_state VALUES('meta', ?)", (json.dumps(meta),))
             self.db.execute("DELETE FROM arena_positions")
             for p in self.positions:
@@ -171,8 +215,117 @@ class ArenaEngine:
                 self.db.execute("INSERT OR IGNORE INTO arena_history VALUES(?, ?, ?)", (h["id"], h["closed"], json.dumps(h)))
             for e in self.feed[:20]:
                 self.db.execute("INSERT OR IGNORE INTO arena_feed VALUES(?, ?, ?)", (e["id"], e["time"], json.dumps(e)))
+                if e.get("liquidation"):
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO arena_x_liquidations(event_id, agent, rebuy) VALUES (?, ?, ?)",
+                        (e["id"], e["agent"], e["liquidation"]),
+                    )
             for pt in self.series[-2:]:
                 self.db.execute("INSERT OR REPLACE INTO arena_series VALUES(?, ?)", (pt["time"], json.dumps(pt["values"])))
+
+    def archived_seasons(self, *, limit: int = 12, before: int | None = None) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT result FROM arena_seasons WHERE number < ? ORDER BY number DESC LIMIT ?",
+            (self.season if before is None else before, limit),
+        )
+        return [json.loads(row["result"]) for row in rows]
+
+    def pending_x_season(self) -> dict[str, Any] | None:
+        row = self.db.execute(
+            "SELECT result FROM arena_seasons WHERE post_attempted=0 ORDER BY number LIMIT 1"
+        ).fetchone()
+        return json.loads(row["result"]) if row else None
+
+    def claim_x_season(self, number: int) -> bool:
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE arena_seasons SET post_attempted=1 WHERE number=? AND post_attempted=0",
+                (number,),
+            )
+        return changed.rowcount == 1
+
+    def roll_season(self) -> bool:
+        if self._now_ms() < self.season_started + WEEK_MS:
+            return False
+
+        previous = {
+            "season": self.season, "season_started": self.season_started,
+            "seq": self.seq, "last_time": self.last_time, "next_event_id": self.next_event_id,
+            "cash": dict(self.cash), "wins": dict(self.wins), "exits": dict(self.exits),
+            "rebuys": self.rebuys, "rebuy_log": self.rebuy_log,
+            "positions": list(self.positions), "history": self.history, "feed": self.feed, "series": self.series,
+        }
+        try:
+            # Close at the last available mark so final equity equals realized equity.
+            closed_rows, events = [], []
+            for p in list(self.positions):
+                closed, event = self.close_position(
+                    p["id"], p["mc"], "Season Close",
+                    "season closed at the last recorded quote", "сезон закрыт по последней котировке",
+                )
+                closed_rows.append(closed)
+                events.append(event)
+            closed_at = self._next_ms()
+            net = self.net_balances()
+            result = {
+                "number": self.season,
+                "startedAt": self.season_started,
+                "closedAt": closed_at,
+                "standings": [
+                    {"agent": agent, "netSol": net[agent], "wins": self.wins[agent],
+                     "exits": self.exits[agent], "rebuys": self.rebuys[agent]}
+                    for agent in sorted(IDS, key=lambda a: net[a], reverse=True)
+                ],
+            }
+            net_series = [
+                {"time": p["time"], "values": {
+                    a: round(p["values"][a] - self.rebuy_debt_at(a, p["time"]), 4) for a in IDS
+                }}
+                for p in self._compact_series(closed_at)
+            ]
+            if net_series[-1]["time"] == closed_at:
+                net_series.pop()
+            net_series.append({"time": closed_at, "values": net})
+            self.history = (closed_rows + self.history)[:300]
+            self.feed = (list(reversed(events)) + self.feed)[:200]
+            self.season += 1
+            self.season_started = closed_at + 1
+            self.last_time = self.season_started + 1
+            self.seq += 1
+            self.cash = {a: START_SOL for a in IDS}
+            self.rebuys = dict.fromkeys(IDS, 0)
+            self.wins = dict.fromkeys(IDS, 0)
+            self.exits = dict.fromkeys(IDS, 0)
+            self.rebuy_log = []
+            self.series = [
+                {"time": self.season_started, "values": dict(self.cash)},
+                {"time": self.last_time, "values": dict(self.cash)},
+            ]
+            self._persist_all(archived=(result, net_series))
+        except Exception:
+            for field, value in previous.items():
+                setattr(self, field, value)
+            raise
+        self.replay.clear()
+        return True
+
+    def pending_x_liquidation(self, *, since: int = 0) -> tuple[int, str, int] | None:
+        row = self.db.execute(
+            "SELECT event_id, agent, rebuy FROM arena_x_liquidations "
+            "JOIN arena_feed ON arena_feed.id=event_id "
+            "WHERE attempted=0 AND arena_feed.time>=? ORDER BY event_id LIMIT 1",
+            (since,),
+        ).fetchone()
+        return (int(row["event_id"]), str(row["agent"]), int(row["rebuy"])) if row else None
+
+    def claim_x_liquidation(self, event_id: int) -> bool:
+        # Claim before contacting X. An ambiguous timeout must not create another post.
+        with self.db:
+            changed = self.db.execute(
+                "UPDATE arena_x_liquidations SET attempted=1 WHERE event_id=? AND attempted=0",
+                (event_id,),
+            )
+        return changed.rowcount == 1
 
     def balances(self) -> dict[str, float]:
         equity = {a: self.cash[a] for a in IDS}
@@ -183,12 +336,37 @@ class ArenaEngine:
             equity[p["agent"]] += size * (mc / entry)
         return {a: max(0.01, round(equity[a], 4)) for a in IDS}
 
+    def net_balances(self) -> dict[str, float]:
+        """Equity minus rebuy debt (10 SOL per liquidation) for honest ranking."""
+        bal = self.balances()
+        return {a: round(bal[a] - START_SOL * self.rebuys.get(a, 0), 4) for a in IDS}
+
+    def rebuy_debt_at(self, agent: str, t_ms: int) -> float:
+        n = sum(1 for r in self.rebuy_log if r.get("agent") == agent and int(r.get("time", 0)) <= t_ms)
+        logged = sum(1 for r in self.rebuy_log if r.get("agent") == agent)
+        # Rebuys that happened before logging existed are treated as applied at the start
+        n += max(0, self.rebuys.get(agent, 0) - logged)
+        return START_SOL * n
+
+    def _baseline_point(self) -> dict[str, Any]:
+        cutoff = self.last_time - DAY_MS
+        return next(
+            (pt for pt in self.series if pt["time"] >= cutoff),
+            {"time": self.last_time, "values": {a: START_SOL for a in IDS}},
+        )
+
     def baseline(self) -> dict[str, float]:
-        cutoff = self.last_time - 86_400_000
-        for pt in self.series:
-            if pt["time"] >= cutoff:
-                return {a: max(0.01, float(pt["values"][a])) for a in IDS}
-        return {a: START_SOL for a in IDS}
+        point = self._baseline_point()
+        return {a: max(0.01, float(point["values"][a])) for a in IDS}
+
+    def _accounting_payload(self) -> dict[str, Any]:
+        return {
+            "rebuys": dict(self.rebuys),
+            "rebuyLog": [dict(row) for row in self.rebuy_log],
+            "baselineTime": self._baseline_point()["time"],
+            "season": self.season,
+            "seasonEndsAt": self.season_started + WEEK_MS,
+        }
 
     def _compact_series(self, now_ms: int) -> list[dict[str, Any]]:
         if len(self.series) <= 2:
@@ -219,6 +397,8 @@ class ArenaEngine:
                 "usd": self.usd,
                 "balance": bal,
                 "baseline": self.baseline(),
+                "accounting": self._accounting_payload(),
+                "archivedSeasons": self.archived_seasons(),
                 "wins": dict(self.wins),
                 "exits": dict(self.exits),
                 "positions": [dict(p) for p in self.positions],
@@ -266,6 +446,7 @@ class ArenaEngine:
             "usd": self.usd,
             "balance": bal,
             "baseline": self.baseline(),
+            "accounting": self._accounting_payload(),
             "wins": dict(self.wins),
             "exits": dict(self.exits),
             "positions": [dict(p) for p in self.positions],
@@ -289,13 +470,19 @@ class ArenaEngine:
         if agent not in IDS:
             return None, None
         rule = AGENT_RULES[agent]
+        if float(token.get("mc") or 0) < rule.get("min_mc", 0):
+            return None, None
         agent_open = [p for p in self.positions if p["agent"] == agent]
         if len(agent_open) >= rule["max_open"]:
             return None, None
         if any(p.get("mint") == token["mint"] for p in agent_open):
             return None, None
-        size = round(min(float(size_sol), rule["cap"], max(0.0, self.cash[agent] - 0.25)), 2)
-        if size < 0.2:
+        size = round(min(float(size_sol), rule["cap"], max(0.0, self.cash[agent] - 0.05)), 2)
+        # Liquidity-aware sizing like real trenchers: never more than ~0.6% of MC in one entry (micro caps rug hardest)
+        usd = self.usd if self.usd > 0 else 145.0
+        mc_cap_sol = float(token.get("mc") or 0) * 0.006 / usd
+        size = round(min(size, max(0.15, mc_cap_sol)), 2)
+        if size < 0.15:
             return None, None
         mc = max(1000.0, round(float(token["mc"]), 2))
         now = int(self._now_ms())
@@ -374,6 +561,32 @@ class ArenaEngine:
             ev["body_ru"] = body_ru
         self.next_event_id += 1
         return closed, ev
+
+    def liquidate_and_rebuy(self, agent: str) -> dict[str, Any] | None:
+        """If an agent blows up (<0.25 SOL cash & 0 open positions), log LIQUIDATED and reload 10 SOL."""
+        if agent not in IDS:
+            return None
+        if any(p["agent"] == agent for p in self.positions):
+            return None
+        if self.cash[agent] >= 0.25:
+            return None
+        self.rebuys[agent] = self.rebuys.get(agent, 0) + 1
+        n = self.rebuys[agent]
+        at = max(int(self._now_ms()), self.last_time + 1)
+        self.rebuy_log.append({"agent": agent, "time": at})
+        self.cash[agent] = START_SOL
+        ev = {
+            "id": self.next_event_id,
+            "agent": agent,
+            "time": at,
+            "kind": "BANTER",
+            "replyNick": "ARENA",
+            "liquidation": n,
+            "body": f"LIQUIDATED! rebuy #{n} (+10 SOL) - running it back in the trenches",
+            "body_ru": f"ЛИКВИДИРОВАН! ребай #{n} (+10 SOL) - залетаю обратно в тренчи",
+        }
+        self.next_event_id += 1
+        return ev
 
     def make_skip_event(self, agent: str, token: dict[str, Any], body: str, body_ru: str = "") -> dict[str, Any]:
         ev = {

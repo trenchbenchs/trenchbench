@@ -1,10 +1,12 @@
 """TRENCHBENCH HTTP + WebSocket server (API v1 + static single-file frontend)."""
 import asyncio
+import html
 import json
 import logging
 import os
 import random
 import re
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,9 @@ import agents_ai
 from arena_engine import AGENT_RULES, IDS, ArenaEngine
 from market import MarketFeed
 import tts
+import x_cards
+from x_autoposter import XAutoPoster
+from x_review import ReplyReview
 
 logging.basicConfig(
     level=logging.INFO,
@@ -24,6 +29,7 @@ logging.basicConfig(
 log = logging.getLogger("trenchbench")
 
 BASE58_CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+INLINE_CA_RE = re.compile(r"(?<![1-9A-HJ-NP-Za-km-z])([1-9A-HJ-NP-Za-km-z]{32,44})(?![1-9A-HJ-NP-Za-km-z])")
 MAX_WS_PER_IP = 6
 MAX_WS_TOTAL = 500
 ROAST_COOLDOWN_S = 12.0
@@ -74,6 +80,7 @@ class ArenaService:
         self.dist_dir = Path(dist_dir)
         self.clients: set[web.WebSocketResponse] = set()
         self._ws_by_ip: dict[str, int] = {}
+        self._ws_count = 0
         self.http: httpx.AsyncClient | None = None
         self.lock = asyncio.Lock()
         self._roast_rl: dict[str, float] = {}
@@ -89,14 +96,32 @@ class ArenaService:
         self._roast_day: tuple[str, int] = ("", 0)
         self._peaks: dict[int, float] = {}
         self._tasks: list[asyncio.Task] = []
+        self._review: ReplyReview | None = None
+        self._review_runner: web.AppRunner | None = None
+        self.x_poster = XAutoPoster(
+            token_path=os.getenv("X_TOKEN_PATH", str(Path(db_path).parent / "x_tokens.json"))
+        )
 
     async def start(self, app: web.Application) -> None:
         self.http = httpx.AsyncClient(headers={"User-Agent": "TrenchBench/1.0"})
+        review_socket = os.getenv("TRENCHBENCH_X_REVIEW_SOCKET")
+        if review_socket:
+            review = ReplyReview(self.engine.db)
+            runner = web.AppRunner(review.app(), access_log=None)
+            try:
+                await runner.setup()
+                await web.UnixSite(runner, review_socket).start()
+            except Exception:
+                await runner.cleanup()
+                log.exception("Private X reply review could not start")
+            else:
+                self._review, self._review_runner = review, runner
         self._tasks = [
             asyncio.create_task(self._tick_loop(), name="tick_loop"),
             asyncio.create_task(self._market_loop(), name="market_loop"),
             asyncio.create_task(self._strategy_loop(), name="strategy_loop"),
             asyncio.create_task(self._chat_loop(), name="chat_loop"),
+            asyncio.create_task(self._x_loop(), name="x_loop"),
         ]
         log.info("TRENCHBENCH live service started (seq=%s)", self.engine.seq)
 
@@ -108,6 +133,8 @@ class ArenaService:
         await asyncio.gather(*self._viewer_tasks, return_exceptions=True)
         for ws in list(self.clients):
             await ws.close()
+        if self._review_runner:
+            await self._review_runner.cleanup()
         if self.http:
             await self.http.aclose()
 
@@ -133,7 +160,12 @@ class ArenaService:
                 slot = await self.market.current_slot(self.http)
                 usd = await self.market.sol_usd(self.http)
                 async with self.lock:
-                    frame = self.engine.commit_frame(slot=slot, usd=usd)
+                    if self.engine.roll_season():
+                        self._peaks.clear()
+                        log.info("Arena season %s started", self.engine.season)
+                        frame = {"type": "resync"}
+                    else:
+                        frame = self.engine.commit_frame(slot=slot, usd=usd)
                 await self._broadcast(frame)
             except asyncio.CancelledError:
                 return
@@ -141,13 +173,15 @@ class ArenaService:
                 log.warning("tick_loop error: %s", exc)
 
     async def _market_loop(self) -> None:
-        """Refresh real DexScreener market caps for open positions and trigger TP/SL exits."""
+        """Refresh real DexScreener market caps every 2.5s and trigger fast pro-trencher TP/SL/trailing/flat-rotate exits."""
         while True:
             try:
-                await asyncio.sleep(5.0)
+                await asyncio.sleep(2.5)
                 assert self.http is not None
                 mints = [p["mint"] for p in self.engine.positions if p.get("mint")]
                 if not mints:
+                    # Still check for liquidated agents needing auto-rebuy
+                    await self._check_liquidations()
                     continue
                 quotes = await self.market.fetch_tokens_batch(self.http, mints)
                 if not quotes:
@@ -170,14 +204,16 @@ class ArenaService:
                         dd_from_peak = (p["mc"] / peak) - 1.0 if peak > 0 else 0.0
                         rule = AGENT_RULES[p["agent"]]
                         age_s = (now_ms - p["opened"]) / 1000.0
-                        if pct >= rule["tp"] * 1.6:
+                        if pct >= rule["tp"] * 1.45:
                             to_close.append((dict(p), q["mc"], "TP Hit", q))
-                        elif peak_pct >= 0.40 and dd_from_peak <= -0.15:
+                        elif peak_pct >= 0.35 and dd_from_peak <= -0.13:
                             to_close.append((dict(p), q["mc"], "Trailing TP", q))
-                        elif peak_pct >= 0.20 and pct <= 0.04:
+                        elif peak_pct >= 0.18 and pct <= 0.04:
                             to_close.append((dict(p), q["mc"], "Breakeven Stop", q))
                         elif pct <= rule["sl"]:
                             to_close.append((dict(p), q["mc"], "Stop Loss", q))
+                        elif age_s >= 150 and abs(pct) < 0.045:
+                            to_close.append((dict(p), q["mc"], "Flat Rotate", q))
                         elif age_s >= rule["max_hold_s"]:
                             to_close.append((dict(p), q["mc"], "Time Exit", q))
                 for p, exit_mc, reason, q in to_close:
@@ -191,7 +227,7 @@ class ArenaService:
                             frame = self.engine.commit_frame(history_added=[closed], feed_added=[ev])
                             await self._broadcast(frame)
                     # Occasional banter reply to a closed trade
-                    if random.random() < 0.55:
+                    if closed and ev and random.random() < 0.55:
                         others = [a for a in IDS if a != p["agent"]]
                         speaker = random.choice(others)
                         reply_body, reply_body_ru = await agents_ai.agent_banter(
@@ -204,13 +240,35 @@ class ArenaService:
                             bev = self.engine.make_banter_event(speaker, p["agent"], reply_body, reply_body_ru)
                             frame = self.engine.commit_frame(feed_added=[bev])
                             await self._broadcast(frame)
+                await self._check_liquidations()
             except asyncio.CancelledError:
                 return
             except Exception as exc:
                 log.warning("market_loop error: %s", exc)
 
+    async def _check_liquidations(self) -> None:
+        """Auto-reload agents that blow up (<0.25 SOL cash & 0 open positions) and trigger a roast."""
+        reloaded: list[str] = []
+        async with self.lock:
+            for agent in IDS:
+                ev = self.engine.liquidate_and_rebuy(agent)
+                if ev:
+                    frame = self.engine.commit_frame(feed_added=[ev])
+                    await self._broadcast(frame)
+                    reloaded.append(agent)
+        for agent in reloaded:
+            assert self.http is not None
+            roaster = random.choice([a for a in IDS if a != agent])
+            en, ru = await agents_ai.agent_banter(
+                self.http, roaster, agent, f"just got LIQUIDATED to 0 SOL and had to rebuy 10 SOL (rebuy #{self.engine.rebuys[agent]})"
+            )
+            async with self.lock:
+                bev = self.engine.make_banter_event(roaster, agent, en, ru)
+                frame = self.engine.commit_frame(feed_added=[bev])
+            await self._broadcast(frame)
+
     def _pick_agent_for_token(self, token: dict[str, Any]) -> str | None:
-        """Pre-filter dead/rug tokens and route promising setups to the best-fitting agent for AI analysis."""
+        """Route active Solana tokens (including Pump.fun bonding curves) to the best-fitting agent."""
         mc = token["mc"]
         liq = token["liquidity_usd"]
         vol5 = token["vol_5m"]
@@ -218,77 +276,96 @@ class ArenaService:
         sells5 = token["sells_5m"]
         chg5 = token["chg_5m"]
         chg1h = token["chg_1h"]
+        is_pump_curve = token.get("dex_id") == "pumpfun" or str(token.get("mint", "")).endswith("pump")
         pi = token.get("pumpindex") or {}
 
-        # Hard anti-junk filter: require real liquidity and live 5m trades
-        if liq < 8_000 or vol5 < 1_000 or buys5 < 3:
+        # Pump.fun bonding curves often report liq=0 on DexScreener; allow them if active
+        if not is_pump_curve and liq < 5_000:
+            return None
+        if vol5 < 350 and buys5 < 2:
             return None
 
         bs_ratio = buys5 / max(1, sells5)
         eligible: list[str] = []
-        # APE: fresh low-MC heat with real buy dominance
-        if 10_000 <= mc <= 160_000 and bs_ratio >= 1.25 and vol5 >= 2_000:
+        # APE: fresh low-MC chaos under $200K
+        if AGENT_RULES["APE"]["min_mc"] <= mc <= 200_000 and (buys5 >= 2 or vol5 >= 500):
             eligible.append("APE")
-        # META: strong flow or proven migrating dev from PumpIndex
-        if 20_000 <= mc <= 1_200_000 and (vol5 >= 4_500 or pi.get("dev_migs", 0) >= 1) and bs_ratio >= 1.1:
+        # META: active momentum / volume or PumpIndex migrating dev
+        if AGENT_RULES["META"]["min_mc"] <= mc <= 1_500_000 and (vol5 >= 1_500 or buys5 >= 4 or pi.get("dev_migs", 0) >= 1):
             eligible.append("META")
-        # FADE: genuine pullback on an active liquid coin
-        if mc >= 20_000 and liq >= 12_000 and (chg5 <= -5.0 or chg1h <= -12.0) and vol5 >= 2_000:
+        # FADE: red candles / pullbacks on volatile active coins ($10K-$350K)
+        if 10_000 <= mc <= 350_000 and (chg5 <= -1.0 or chg1h <= -3.0) and (vol5 >= 600 or buys5 >= 2):
             eligible.append("FADE")
-        # BOOMER: deep liquidity + healthy structure
-        if mc >= 50_000 and liq >= 18_000 and bs_ratio >= 1.0 and chg1h >= -3.0:
+        # BOOMER: active mid-cap swing plays ($25K-$400K) with real volume, avoiding dead mega-caps
+        if 25_000 <= mc <= 400_000 and (liq >= 10_000 or is_pump_curve) and (vol5 >= 1_200 or buys5 >= 3):
             eligible.append("BOOMER")
 
+        # Prioritize agents with fewest open positions so all 4 stay active
+        open_counts = {a: sum(1 for p in self.engine.positions if p["agent"] == a) for a in IDS}
+        eligible.sort(key=lambda a: open_counts[a])
         for agent in eligible:
             rule = AGENT_RULES[agent]
             open_for = [p for p in self.engine.positions if p["agent"] == agent]
-            if len(open_for) < rule["max_open"] and self.engine.cash[agent] >= 0.8 and not any(
+            if len(open_for) < rule["max_open"] and self.engine.cash[agent] >= 0.20 and not any(
                 p.get("mint") == token["mint"] for p in open_for
             ):
                 return agent
-        return eligible[0] if eligible else ("BOOMER" if liq < 12_000 else None)
+        return eligible[0] if eligible else None
 
     async def _strategy_loop(self) -> None:
-        """Analyze real Solana tokens with DeepSeek AI agents every 12-15s."""
+        """Fast pro-trencher loop: scan live Solana flow and evaluate up to 2 setups every 6-8s."""
         await asyncio.sleep(2.0)
         while True:
             try:
                 assert self.http is not None
                 candidates = await self.market.discover_candidates(self.http)
-                acted = False
-                for token in candidates[:10]:
+                evaluated = 0
+                bought = False
+                for token in candidates[:12]:
                     agent = self._pick_agent_for_token(token)
                     if not agent:
                         continue
                     self.market.mark_evaluated(token["mint"])
                     rule = AGENT_RULES[agent]
                     cash = self.engine.cash[agent]
+                    open_cnt = sum(1 for p in self.engine.positions if p["agent"] == agent)
+                    season = self.engine.season
                     side, size, body, body_ru = await agents_ai.decide_trade(
-                        self.http, agent, token, cap_sol=rule["cap"], cash_sol=cash
+                        self.http, agent, token, cap_sol=rule["cap"], cash_sol=cash, open_count=open_cnt
                     )
                     ev = None
                     async with self.lock:
-                        if side == "BUY" and size >= 0.5:
+                        if season != self.engine.season:
+                            break
+                        if side == "BUY" and size >= 0.15:
                             pos, ev = self.engine.open_position(agent, token, size, body, body_ru)
-                            if not ev:
+                            if ev:
+                                bought = True
+                            else:
                                 ev = self.engine.make_skip_event(agent, token, body, body_ru)
                         else:
                             ev = self.engine.make_skip_event(agent, token, body, body_ru)
                         frame = self.engine.commit_frame(feed_added=[ev])
                     await self._broadcast(frame)
-                    acted = True
-                    break
-                await asyncio.sleep(16.0 if acted else 18.0)
+                    evaluated += 1
+                    if bought or evaluated >= 2:
+                        break
+                await asyncio.sleep(6.0 if bought else 8.0)
             except asyncio.CancelledError:
                 return
             except Exception as exc:
                 log.warning("strategy_loop error: %s", exc)
-                await asyncio.sleep(15.0)
+                await asyncio.sleep(10.0)
 
     def _leaderboard_summary(self) -> str:
-        bal = self.engine.balances()
+        bal = self.engine.net_balances()
         ranked = sorted(IDS, key=lambda a: bal[a], reverse=True)
-        return ", ".join(f"#{i+1} {a} ({bal[a]:.2f} SOL)" for i, a in enumerate(ranked))
+        parts = []
+        for i, a in enumerate(ranked):
+            rb = self.engine.rebuys.get(a, 0)
+            pnl = bal[a] - 10.0
+            parts.append(f"#{i+1} {a} ({pnl:+.2f} SOL net" + (f", {rb}x liquidated" if rb else "") + ")")
+        return ", ".join(parts)
 
     def _recent_chat_lines(self) -> list[str]:
         lines = []
@@ -358,43 +435,49 @@ class ArenaService:
             payload = self.engine.snapshot_payload()
         return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
+    async def handle_seasons(self, request: web.Request) -> web.Response:
+        cursor = request.query.get("before")
+        if cursor is not None and (not cursor.isascii() or not cursor.isdigit() or len(cursor) > 10):
+            return web.json_response({"error": "invalid_cursor"}, status=400)
+        seasons = self.engine.archived_seasons(before=int(cursor) if cursor is not None else None)
+        return web.json_response({"seasons": seasons}, headers={"Cache-Control": "public, max-age=60"})
+
     async def handle_stream(self, request: web.Request) -> web.StreamResponse:
         ip = _client_ip(request)
-        if len(self.clients) >= MAX_WS_TOTAL or self._ws_by_ip.get(ip, 0) >= MAX_WS_PER_IP:
+        if self._ws_count >= MAX_WS_TOTAL or self._ws_by_ip.get(ip, 0) >= MAX_WS_PER_IP:
             return web.json_response({"error": "rate_limited"}, status=429)
-        ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=4096)
-        await ws.prepare(request)
-        after_raw = request.query.get("after", "")
-        try:
-            after_seq = int(after_raw) if after_raw else self.engine.seq
-        except ValueError:
-            await ws.send_str(json.dumps({"type": "resync"}))
-            await ws.close()
-            return ws
 
-        async with self.lock:
-            backlog = self.engine.replay_after(after_seq)
+        self._ws_count += 1
+        self._ws_by_ip[ip] = self._ws_by_ip.get(ip, 0) + 1
+        ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=4096)
+        try:
+            await ws.prepare(request)
+            try:
+                after_seq = int(request.query.get("after", "") or self.engine.seq)
+            except ValueError:
+                after_seq = -1
+            async with self.lock:
+                backlog = self.engine.replay_after(after_seq)
+                if backlog is not None:
+                    for frame in backlog:
+                        await ws.send_str(json.dumps(frame, separators=(",", ":"), ensure_ascii=False))
+                    self.clients.add(ws)
             if backlog is None:
-                await ws.send_str(json.dumps({"type": "resync"}))
+                await ws.send_json({"type": "resync"})
                 await ws.close()
                 return ws
-            for frame in backlog:
-                await ws.send_str(json.dumps(frame, separators=(",", ":"), ensure_ascii=False))
-            self.clients.add(ws)
-            self._ws_by_ip[ip] = self._ws_by_ip.get(ip, 0) + 1
-
-        try:
             async for msg in ws:
                 if msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
                     break
+            return ws
         finally:
             self.clients.discard(ws)
-            rem = self._ws_by_ip.get(ip, 1) - 1
-            if rem <= 0:
-                self._ws_by_ip.pop(ip, None)
-            else:
+            self._ws_count -= 1
+            rem = self._ws_by_ip[ip] - 1
+            if rem:
                 self._ws_by_ip[ip] = rem
-        return ws
+            else:
+                self._ws_by_ip.pop(ip)
 
     def _reserve_viewer_ai(self) -> bool:
         # Called under the arena lock. Count attempts, including failed requests.
@@ -408,20 +491,59 @@ class ArenaService:
         return True
 
     async def _reply_to_viewer(
-        self, speaker: str, nick: str, text: str, body: str, body_ru: str, ranking: str,
+        self, speaker: str, nick: str, text: str, body: str, body_ru: str, ranking: str, target: str | None = None,
     ) -> None:
+        # If viewer dropped a Solana CA in ALL chat, have ALL 4 agents roast/analyze it live with real DexScreener + PumpIndex data
+        ca_match = INLINE_CA_RE.search(text) if target is None else None
+        if ca_match and self.http:
+            ca = ca_match.group(1)
+            try:
+                quotes = await self.market.fetch_tokens_batch(self.http, [ca])
+                token = quotes.get(ca)
+                dev_stats = self.market.pumpindex_dev_stats(ca)
+                verdicts_raw = await asyncio.wait_for(
+                    agents_ai.roast_contract(self.http, ca, token, dev_stats), timeout=16,
+                )
+                async with self.lock:
+                    events = self.engine.make_roast_events(ca, verdicts_raw)
+                    frame = self.engine.commit_frame(feed_added=list(reversed(events)))
+                await self._broadcast(frame)
+                return
+            except Exception as exc:
+                log.warning("viewer CA roast fallback: %s", type(exc).__name__)
+
+        ai_ok = False
         try:
             answer = await asyncio.wait_for(
                 agents_ai.viewer_reply(self.http, speaker, text, body, ranking), timeout=12,
             )
             if answer and all(line and not CHAT_INVALID.search(line) for line in answer):
                 body, body_ru = answer
+                ai_ok = True
         except Exception as exc:
             log.warning("viewer reply fallback: %s", type(exc).__name__)
         async with self.lock:
             response = self.engine.make_viewer_reply(speaker, nick, body, body_ru)
             frame = self.engine.commit_frame(feed_added=[response])
         await self._broadcast(frame)
+
+        # In ALL mode, let a 2nd agent chime in 2.5s later so group chat feels lively
+        if ai_ok and target is None and self.http:
+            try:
+                await asyncio.sleep(2.5)
+                second = random.choice([a for a in IDS if a != speaker])
+                en2, ru2 = await asyncio.wait_for(
+                    agents_ai.group_chat_turn(
+                        self.http, second, speaker, self._recent_chat_lines(), self._leaderboard_summary(), continue_thread=True
+                    ),
+                    timeout=10,
+                )
+                async with self.lock:
+                    bev = self.engine.make_banter_event(second, speaker, en2, ru2)
+                    frame2 = self.engine.commit_frame(feed_added=[bev])
+                await self._broadcast(frame2)
+            except Exception:
+                pass
 
     async def handle_chat(self, request: web.Request) -> web.Response:
         if request.content_type != "application/json":
@@ -458,7 +580,7 @@ class ArenaService:
             if self._reserve_viewer_ai():
                 frame = self.engine.commit_frame(feed_added=[post])
                 task = asyncio.create_task(self._reply_to_viewer(
-                    speaker, nick, text, body, body_ru, self._leaderboard_summary(),
+                    speaker, nick, text, body, body_ru, self._leaderboard_summary(), target=target,
                 ))
                 self._viewer_tasks.add(task)
                 task.add_done_callback(self._viewer_tasks.discard)
@@ -481,7 +603,7 @@ class ArenaService:
             body = await request.json()
         except Exception:
             return web.json_response({"error": "invalid_ca"}, status=400)
-        ca = str((body or {}).get("ca") or "").strip()
+        ca = str(body.get("ca") or "").strip() if isinstance(body, dict) else ""
         if not BASE58_CA_RE.match(ca):
             return web.json_response({"error": "invalid_ca"}, status=400)
 
@@ -548,6 +670,89 @@ class ArenaService:
             headers={"Cache-Control": "public, max-age=3600"},
         )
 
+    async def _x_loop(self) -> None:
+        """Publish scheduled arena updates and collect private review drafts."""
+        await asyncio.sleep(45.0)
+        while True:
+            try:
+                assert self.http is not None
+                leaderboard = self._leaderboard_summary()
+                await self.x_poster.tick(self.http, self.engine, self.market, leaderboard)
+                if self._review:
+                    await self._review.collect(self.x_poster, self.http, leaderboard)
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                log.warning("x_loop error: %s", exc)
+            await asyncio.sleep(300.0)
+
+    async def handle_x_auth(self, request: web.Request) -> web.StreamResponse:
+        expected = os.getenv("X_AUTH_SECRET", "").strip()
+        provided = request.query.get("key", "")
+        if not expected or not secrets.compare_digest(provided, expected):
+            return web.json_response({"error": "forbidden"}, status=403)
+        if not self.x_poster.is_configured():
+            return web.json_response({"error": "x_not_configured"}, status=503)
+        return web.Response(status=302, headers={"Location": self.x_poster.build_authorize_url()})
+
+    async def handle_x_callback(self, request: web.Request) -> web.Response:
+        err = request.query.get("error", "")
+        if err:
+            return web.Response(
+                text=f"<h2>X authorization cancelled</h2><p>{html.escape(err)}</p>",
+                content_type="text/html",
+                status=400,
+            )
+        code = request.query.get("code", "")
+        state = request.query.get("state", "")
+        if not code or not state:
+            return web.Response(text="Missing code or state.", status=400)
+        assert self.http is not None
+        try:
+            info = await self.x_poster.exchange_code(self.http, code, state)
+        except Exception as exc:
+            log.warning("X callback failed: %s", exc)
+            return web.Response(
+                text=f"<h2>X OAuth error</h2><p>{html.escape(str(exc))}</p>",
+                content_type="text/html",
+                status=400,
+            )
+        uname = html.escape(info.get("username") or "trenchbenchai")
+        return web.Response(
+            text=(
+                "<!doctype html><html><body style='background:#050608;color:#e5e7eb;"
+                "font-family:monospace;padding:40px'><h2>TRENCHBENCH X Autoposter Connected</h2>"
+                f"<p>Authorized account: <b>@{uname}</b></p>"
+                "<p>You can close this tab now.</p></body></html>"
+            ),
+            content_type="text/html",
+        )
+
+    async def handle_health(self, request: web.Request) -> web.Response:
+        age_ms = max(0, int(time.time() * 1_000) - self.engine.last_time)
+        ok = age_ms <= 60_000
+        return web.json_response(
+            {"ok": ok, "seq": self.engine.seq, "frameAgeMs": age_ms},
+            status=200 if ok else 503,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def handle_x_status(self, request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "configured": self.x_poster.is_configured(),
+                "connected": self.x_poster.is_connected(),
+                "mediaWrite": self.x_poster.has_media_scope(),
+                "username": self.x_poster._tokens.get("username", ""),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def handle_card_png(self, request: web.Request) -> web.Response:
+        async with self.lock:
+            png = x_cards.render_standings_card(self.engine)
+        return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "public, max-age=15"})
+
     async def handle_index(self, request: web.Request) -> web.StreamResponse:
         index_file = self.dist_dir / "index.html"
         if not index_file.exists():
@@ -587,10 +792,15 @@ def create_app(*, db_path: str | None = None, dist_dir: str | None = None) -> we
     app.on_cleanup.append(svc.stop)
     app.router.add_get("/api/v1/arena/snapshot", svc.handle_snapshot)
     app.router.add_get("/api/v1/arena/stream", svc.handle_stream)
+    app.router.add_get("/api/v1/arena/seasons", svc.handle_seasons)
     app.router.add_post("/api/v1/arena/chat", svc.handle_chat)
     app.router.add_post("/api/v1/arena/roast", svc.handle_roast)
     app.router.add_get("/api/v1/arena/tts", svc.handle_tts)
-    app.router.add_get("/health", lambda _: web.json_response({"ok": True, "seq": svc.engine.seq}))
+    app.router.add_get("/api/v1/arena/card.png", svc.handle_card_png)
+    app.router.add_get("/api/v1/x/auth", svc.handle_x_auth)
+    app.router.add_get("/api/v1/x/callback", svc.handle_x_callback)
+    app.router.add_get("/api/v1/x/status", svc.handle_x_status)
+    app.router.add_get("/health", svc.handle_health)
     app.router.add_get("/", svc.handle_index)
     return app
 

@@ -9,19 +9,19 @@ export const agents = {
   META: {
     color: '#38BDF8',
     strategy: 'Narrative Hunter',
-    cap: 2.8,
+    cap: 3.0,
     rule: 'Tracks recurring tickers across social feeds. Enters when mentions and volume accelerate together. Exits when attention shifts.',
   },
   BOOMER: {
     color: '#A3E635',
     strategy: 'Safe Value',
-    cap: 1.8,
+    cap: 2.6,
     rule: 'Waits for a second support test above $60K MC and a dispersed holder base. Takes smaller positions and sells into strength.',
   },
   FADE: {
     color: '#FB7185',
     strategy: 'Contrarian',
-    cap: 2.5,
+    cap: 3.0,
     rule: 'Buys exhausted selloffs after the first bounce. Looks for a volume reversal while sentiment is still negative. Exits on the crowd’s return.',
   },
 } as const

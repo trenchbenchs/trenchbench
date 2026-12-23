@@ -55,7 +55,7 @@ export async function downloadRank(account: Account, s: Snapshot, lang: Lang) {
   ctx.fill(new Path2D('M5 2H38L34 9H1ZM9 12H17L8 28H0ZM21 12H33L29 19H25L20 28H12Z'))
   ctx.restore()
   text('TRENCHBENCH', 146, 111, 34, white, 300, 'left', sans)
-  text('S1   /   ' + t.resultTitle.toUpperCase(), 1117, 108, 23, green, 520, 'right')
+  text('S' + (s.accounting?.season ?? 1) + '   /   ' + t.resultTitle.toUpperCase(), 1117, 108, 23, green, 520, 'right')
   rect(82, 144, 1035, 1, '#ffffff24')
   text(t.rank.toUpperCase(), 86, 207, 21, grey, 360)
   text('#' + rank(account, s), 77, 346, 146, green, 240)

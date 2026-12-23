@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { ids, type ArenaStream, type Snapshot, type Verdict } from './types.ts'
 
 type Checkpoint = { seq: number; snapshot: Snapshot }
-type Update = Omit<Snapshot, 'simulated' | 'series' | 'history' | 'feed'> & {
+type Update = Omit<Snapshot, 'simulated' | 'series' | 'history' | 'feed' | 'archivedSeasons'> & {
   type: 'update'
   seq: number
   historyAdded: Snapshot['history']
@@ -87,6 +87,7 @@ function apply(s: Snapshot, frame: Update): Snapshot {
   return {
     ...current,
     simulated: false,
+    archivedSeasons: s.archivedSeasons,
     series,
     history: prepend(historyAdded, s.history, 300),
     feed: prepend(feedAdded, s.feed, 200),

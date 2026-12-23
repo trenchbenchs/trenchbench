@@ -19,6 +19,7 @@ import { START_SOL, domain, extremes, winRate, windowPoints } from './telemetry.
 import { Flash } from './Flash.tsx'
 
 import './chartV3.css'
+import { percentChange } from './accounting.ts'
 const frames = [HOUR, 6 * HOUR, DAY, 7 * DAY, Infinity]
 type Props = {
   s: Snapshot
@@ -122,7 +123,7 @@ function geometry(
   if (player.length) tracks.push({ id: 'YOU', readings: player })
   const project = (id: SeriesId, v: number) => {
     const base = id === 'YOU' ? player[0].balance : series[0].values[id]
-    return pct ? (base ? (v / base - 1) * 100 : 0) : v
+    return pct ? percentChange(v, base) : v
   }
   const { min, max, step, ticks } = domain(
     tracks.flatMap(({ id, readings }) => readings.map((p) => project(id, p.balance))),

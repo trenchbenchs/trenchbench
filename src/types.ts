@@ -29,15 +29,29 @@ export type Trade = AgentMessage & {
 export type Event =
   | Trade
   | Chat
-  | (AgentMessage & { kind: 'BANTER' } & ({ reply: Id } | { replyNick: string }))
+  | (AgentMessage & { kind: 'BANTER'; liquidation?: number } & ({ reply: Id } | { replyNick: string }))
   | (AgentMessage & { kind: 'ROASTS'; ca: string; decision: string })
 export type Verdict = Extract<Event, { kind: 'ROASTS' }>
+export type SeasonResult = {
+  number: number
+  startedAt: number
+  closedAt: number
+  standings: { agent: Id; netSol: number; wins: number; exits: number; rebuys: number }[]
+}
 export type Snapshot = {
   time: number
   slot: number
   usd: number
   balance: Values
   baseline: Values
+  accounting?: {
+    rebuys: Values
+    rebuyLog: { agent: Id; time: number }[]
+    baselineTime: number
+    seasonEndsAt: number
+    season?: number
+  }
+  archivedSeasons?: SeasonResult[]
   wins: Values
   exits: Values
   series: Point[]

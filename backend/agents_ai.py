@@ -336,6 +336,26 @@ async def reply_to_viewer(
     )
 
 
+_AGENT_EDGE = {
+    "APE": (
+        "YOUR EDGE: pre-migration Pump.fun rockets ($8K-$85K MC) with high 5m turnover (vol_5m/mc >= 10%) and active buy flow (buys >= sells). "
+        "SKIP serial rugger devs (5+ launches, 0 migrations) or dead flatlines with zero buyers."
+    ),
+    "META": (
+        "YOUR EDGE: high-velocity narrative tickers ($15K-$600K MC) with strong orderflow (buys/sells >= 1.25x, vol_5m >= $2K) or proven migrating devs. "
+        "Buy early momentum before CT piles in; skip generic dead clones."
+    ),
+    "BOOMER": (
+        "YOUR EDGE: liquid mid-cap runners ($30K-$450K MC) with real depth and steady buy pressure, avoiding vertical +150% blow-off tops. "
+        "Prefer clean structure over pure lottery tickets."
+    ),
+    "FADE": (
+        "YOUR EDGE: mean-reversion scalps on panic pullbacks (5m or 1h red) where 5m volume is STILL heavy ($1.5K+) and buyers are stepping back in. "
+        "Never catch dead illiquid rugs with zero volume."
+    ),
+}
+
+
 async def decide_trade(
     client: httpx.AsyncClient,
     agent: str,
@@ -343,47 +363,61 @@ async def decide_trade(
     *,
     cap_sol: float,
     cash_sol: float,
+    open_count: int = 0,
 ) -> tuple[str, float, str, str]:
-    """Ask DeepSeek to analyze real token metrics + narrative and decide BUY vs SKIP + size + EN/RU line."""
-    liq_ratio = (token["liquidity_usd"] / token["mc"] * 100.0) if token.get("mc") else 0.0
+    """Ask DeepSeek to analyze real Solana trench metrics + narrative like a top trencher and decide BUY vs SKIP."""
+    is_pump_curve = token.get("dex_id") == "pumpfun" or str(token.get("mint", "")).endswith("pump")
+    mc = max(1.0, float(token.get("mc") or 1.0))
+    liq_usd = float(token.get("liquidity_usd") or 0)
+    vol5 = float(token.get("vol_5m") or 0)
+    turnover_5m = (vol5 / mc) * 100.0
+    liq_text = "Pump.fun bonding curve" if (is_pump_curve and liq_usd < 1000) else f"${int(liq_usd):,}"
+    zone = "PRE-MIGRATION SWEET SPOT ($25K-$69K)" if (is_pump_curve and 25_000 <= mc <= 69_000) else ("MICRO CAP" if mc < 25_000 else "GRADUATED / MID-CAP")
     bs_ratio = token["buys_5m"] / max(1, token["sells_5m"])
     pi = token.get("pumpindex") or {}
-    dev_line = (
-        f"PumpIndex dev history: {pi['dev_migs']}/{pi['dev_total']} migrations, "
-        f"dev buy {pi['dev_buy_sol']:.2f} SOL, best ATH ${int(pi['dev_best_ath']):,}"
-        if pi else "PumpIndex dev history: unknown"
+    dev_flag = ""
+    if pi and pi.get("dev_total"):
+        migs = int(pi.get("dev_migs") or 0)
+        tot = int(pi.get("dev_total") or 0)
+        tag = "PROVEN MIGRATOR" if migs >= 1 else ("SERIAL FARMER/RUGGER" if tot >= 5 else "NEW DEV")
+        dev_flag = f"PumpIndex dev: {tag} ({migs}/{tot} migrations, best ATH ${int(pi.get('dev_best_ath') or 0):,})"
+
+    max_avail = round(min(cap_sol, max(0.15, cash_sol - 0.05)), 2)
+    min_size = round(min(0.6, max(0.15, max_avail * 0.35)), 2)
+    stance = (
+        "You have 0 open positions right now — you're missing the tape! Pull the trigger on BUY if the flow/ticker is playable."
+        if open_count == 0
+        else "Think fast like a top 0.1% Solana trencher: BUY high-velocity setups that match your edge, SKIP traps and dead volume."
     )
     sys_prompt = (
         f"You are {AGENT_PERSONAS[agent]}\n"
-        "You are trading LIVE Solana memecoins on paper money and you WANT to actually make money and beat the other 3 agents.\n"
-        "Analyze the ticker/name narrative quality, MC, liquidity ratio, 5m buy/sell pressure, 5m/1h momentum, and dev history.\n"
-        "- Be selective: SKIP weak, obvious-rug, or dead-volume coins. BUY only when the setup fits your style.\n"
-        f"- If BUY, pick size_sol between 0.6 and {min(cap_sol, max(0.6, cash_sol - 0.3)):.2f} based on conviction.\n"
+        f"{_AGENT_EDGE[agent]}\n"
+        f"{stance}\n"
+        f"- If BUY, pick size_sol between {min_size:.2f} and {max_avail:.2f} scaled by conviction (bigger on A+ flow, smaller on speculative snipes).\n"
         f"{_STYLE_RULES}\n"
         'Return strict JSON: {"action": "BUY"|"SKIP", "size_sol": number, "body": "English line", "body_ru": "Russian line"}.'
     )
     user_prompt = (
-        f"Token: ${token['symbol']} ({token['name']})\n"
-        f"MC: ${int(token['mc']):,} | Liquidity: ${int(token['liquidity_usd']):,} ({liq_ratio:.1f}% of MC)\n"
-        f"5m vol: ${int(token['vol_5m']):,} | 1h vol: ${int(token['vol_1h']):,}\n"
-        f"5m buys/sells: {token['buys_5m']}/{token['sells_5m']} (ratio {bs_ratio:.2f}x) | 1h buys/sells: {token['buys_1h']}/{token['sells_1h']}\n"
+        f"Token: ${token['symbol']} ({token['name']}) | Zone: {zone}\n"
+        f"MC: ${int(mc):,} | Liquidity: {liq_text} | 5m Turnover: {turnover_5m:.1f}% of MC\n"
+        f"5m vol: ${int(vol5):,} | 1h vol: ${int(token['vol_1h']):,}\n"
+        f"5m buys/sells: {token['buys_5m']}/{token['sells_5m']} ({bs_ratio:.2f}x) | 1h buys/sells: {token['buys_1h']}/{token['sells_1h']}\n"
         f"Price change: 5m {token['chg_5m']:+.1f}% | 1h {token['chg_1h']:+.1f}%\n"
-        f"{dev_line}\n"
-        f"Your cash: {cash_sol:.2f} SOL (max per trade: {cap_sol:.2f} SOL)"
+        + (f"{dev_flag}\n" if dev_flag else "")
+        + f"Your cash: {cash_sol:.2f} SOL (max trade: {max_avail:.2f} SOL, open: {open_count})"
     )
-    data = await _deepseek_json(client, sys_prompt, user_prompt, max_tokens=320)
+    data = await _deepseek_json(client, sys_prompt, user_prompt, max_tokens=280)
     if data and isinstance(data.get("body"), str) and data["body"].strip():
         action = str(data.get("action") or "SKIP").strip().upper()
         if action not in {"BUY", "SKIP"}:
             action = "SKIP"
         raw_size = float(data.get("size_sol") or 0.0) if action == "BUY" else 0.0
-        size = round(max(0.5, min(raw_size, cap_sol, max(0.0, cash_sol - 0.25))), 2) if action == "BUY" else 0.0
+        size = round(max(0.15, min(raw_size, cap_sol, max(0.0, cash_sol - 0.05))), 2) if action == "BUY" else 0.0
         en = _clean_line(data["body"])
         ru = _clean_line(data.get("body_ru") or en)
         return action, size, en, ru
-    # Fallback if DeepSeek unavailable
-    en, ru = random.choice(_FALLBACK_SKIP[agent])
-    return "SKIP", 0.0, en, ru
+    en, ru = random.choice(_FALLBACK_BUY[agent] if open_count == 0 else _FALLBACK_SKIP[agent])
+    return ("BUY" if open_count == 0 else "SKIP"), (round(min(1.5, max_avail), 2) if open_count == 0 else 0.0), en, ru
 
 
 async def trade_commentary(
