@@ -28,6 +28,7 @@ import type { Point } from './types.ts'
 
 import { PlayerBar, usePlayer, BetControls, CopyTrade, SellButton } from './Player.tsx'
 import { rank, STAKE, type Holding } from './paper.ts'
+import { DeployAgentModal, LeaguePanel, useLeague } from './League.tsx'
 
 function Spark({ points, id }: { points: Point[]; id: Id }) {
   const t = copy[useLang()]
@@ -219,11 +220,21 @@ function Terminal({
   select,
   tab,
   setTab,
-}: Props & { tab: number; setTab: (i: number) => void }) {
+  league,
+  openDeploy,
+  openEdit,
+}: Props & {
+  tab: number
+  setTab: (i: number) => void
+  league: ReturnType<typeof useLeague>
+  openDeploy: () => void
+  openEdit: () => void
+}) {
   const lang = useLang()
   const t = copy[lang]
   const { account } = usePlayer()
   const mine = tab === 3
+  const isLeague = tab === 4
   const rows: (Position | Closed | Holding)[] = mine
     ? account.positions
     : (tab === 1 ? s.history : s.positions).filter((p) => !focus || p.agent === focus)
@@ -232,18 +243,23 @@ function Terminal({
     <section className="terminal panel">
       <div className="tableHead">
         <div className="tabStrip">
-          {[0, 3, 1, 2].map((i) => (
+          {[0, 3, 1, 2, 4].map((i) => (
             <button key={i} aria-pressed={i === tab} onClick={() => setTab(i)}>
               <span className="longTab">
-                {[t.openPositions, t.tradeHistory, t.agentRules, t.myPositions][i]}
+                {i === 4
+                  ? t.league.tabLong
+                  : [t.openPositions, t.tradeHistory, t.agentRules, t.myPositions][i]}
               </span>
-              <span className="shortTab">{i === 3 ? t.myShort : t.shortTabs[i]}</span>
+              <span className="shortTab">
+                {i === 4 ? t.league.tabShort : i === 3 ? t.myShort : t.shortTabs[i]}
+              </span>
               {i === 0 && <b>{open}</b>}
               {i === 3 && <b>{account.positions.length}</b>}
+              {i === 4 && <b>{league.totalAgents}</b>}
             </button>
           ))}
         </div>
-        {!mine && (
+        {!mine && !isLeague && (
           <label className="filter">
             <ListFilter size={14} />
             <select
@@ -260,7 +276,20 @@ function Terminal({
         )}
       </div>
       <div className="tableScroll" key={tab}>
-        {tab === 2 ? (
+        {isLeague ? (
+          <LeaguePanel
+            entries={league.entries}
+            totalAgents={league.totalAgents}
+            season={league.season}
+            owner={league.owner}
+            detail={league.detail}
+            loading={league.loading}
+            error={league.error}
+            onRefresh={league.refresh}
+            onOpenDeploy={openDeploy}
+            onOpenEdit={openEdit}
+          />
+        ) : tab === 2 ? (
           <div className="rules">
             {ids
               .filter((id) => !focus || focus === id)
@@ -360,7 +389,7 @@ function Terminal({
             </tbody>
           </table>
         )}
-        {!rows.length && tab !== 2 && (
+        {!rows.length && tab !== 2 && !isLeague && (
           <p className="empty">
             {mine ? (
               <>
@@ -384,7 +413,18 @@ export function Arena({ s, openChart }: { s: Snapshot; openChart: () => void }) 
   const [focus, select] = useState<Id | null>(null)
   const [spotlight, setSpotlight] = useState<Id | null>(null)
   const [tab, setTab] = useState(0)
+  const [deployOpen, setDeployOpen] = useState(false)
+  const [deployMode, setDeployMode] = useState<'create' | 'edit'>('create')
   const { account } = usePlayer()
+  const league = useLeague(tab === 4)
+  const openDeploy = () => {
+    setDeployMode('create')
+    setDeployOpen(true)
+  }
+  const openEdit = () => {
+    setDeployMode(league.owner && league.detail ? 'edit' : 'create')
+    setDeployOpen(true)
+  }
   const props = { s, focus, select }
   return (
     <main>
@@ -397,6 +437,8 @@ export function Arena({ s, openChart }: { s: Snapshot; openChart: () => void }) 
         }}
       />
       <PlayerBar
+        hasAgent={Boolean(league.owner && league.detail)}
+        onDeployAgent={() => (league.owner && league.detail ? openEdit() : openDeploy())}
         showPositions={() => {
           setTab(3)
           if (matchMedia('(max-width:760px)').matches)
@@ -411,7 +453,26 @@ export function Arena({ s, openChart }: { s: Snapshot; openChart: () => void }) 
         setSpotlight={setSpotlight}
         playerSeries={account.series}
       />
-      <Terminal {...props} tab={tab} setTab={setTab} />
+      <Terminal
+        {...props}
+        tab={tab}
+        setTab={setTab}
+        league={league}
+        openDeploy={openDeploy}
+        openEdit={openEdit}
+      />
+      <DeployAgentModal
+        open={deployOpen}
+        mode={deployMode}
+        owner={league.owner}
+        initial={league.detail?.agent ?? null}
+        onClose={() => setDeployOpen(false)}
+        onSaved={(nextOwner) => {
+          league.setOwner(nextOwner)
+          setTab(4)
+          setTimeout(() => league.refresh(), 200)
+        }}
+      />
     </main>
   )
 }

@@ -25,9 +25,9 @@ log = logging.getLogger("x_autoposter")
 AUTHORIZE_URL = "https://x.com/i/oauth2/authorize"
 TOKEN_URL = "https://api.x.com/2/oauth2/token"
 API_BASE = "https://api.x.com/2"
-MAX_DAILY_POSTS = 3
-MIN_POST_INTERVAL = 6 * 3600
-MAX_POST_INTERVAL = 8.5 * 3600
+MAX_DAILY_POSTS = 6
+MIN_POST_INTERVAL = int(3.5 * 3600)
+MAX_POST_INTERVAL = 5 * 3600
 RETRY_DELAY = 3600
 MAX_DAILY_REPLIES = 6
 MIN_REPLY_INTERVAL = 120 * 60
@@ -82,7 +82,7 @@ class XAutoPoster:
             if isinstance(saved_replies, list) and len(saved_replies) == 2
             else ("", 0)
         )
-        self._ct_replies_enabled = True
+        self._ct_replies_enabled = False
         self._replied_ids: set[str] = set(self._tokens.get("replied_ids") or [])
         self._replied_authors: dict[str, float] = dict(self._tokens.get("replied_authors") or {})
 
@@ -305,7 +305,7 @@ class XAutoPoster:
                 data = (r.json() or {}).get("data") or {}
                 log.info("Posted X tweet id=%s reply_to=%s has_media=%s", data.get("id"), reply_to, "media" in payload)
                 return data
-            log.warning("X post_tweet status=%s", r.status_code)
+            log.warning("X post_tweet status=%s body=%s", r.status_code, r.text[:180])
             return None
         except Exception as exc:
             log.warning("X post_tweet error: %s", type(exc).__name__)
@@ -358,7 +358,7 @@ class XAutoPoster:
         self._next_post_at = now + RETRY_DELAY
         self._save_tokens()
 
-    async def tick(self, client: httpx.AsyncClient, engine, market, leaderboard: str) -> None:
+    async def tick(self, client: httpx.AsyncClient, engine, market, leaderboard: str, league=None) -> None:
         if not self.is_connected() or str(self._tokens.get("username", "")).lower() != "trenchbenchai":
             return
         now = time.time()
@@ -371,7 +371,7 @@ class XAutoPoster:
             self._save_tokens()
 
         if now >= self._next_post_at and self._daily_attempts[1] < MAX_DAILY_POSTS:
-            await self._publish_scheduled(client, engine, leaderboard, now, day)
+            await self._publish_scheduled(client, engine, leaderboard, now, day, league=league)
 
         if self._mentions_enabled and self._tokens.get("user_id"):
             await self._poll_mentions(client, market)
@@ -394,7 +394,7 @@ class XAutoPoster:
                 self._next_reply_at = now + random.uniform(15 * 60, 25 * 60)
                 self._save_tokens()
 
-    async def _publish_scheduled(self, client, engine, leaderboard: str, now: float, day: str) -> None:
+    async def _publish_scheduled(self, client, engine, leaderboard: str, now: float, day: str, league=None) -> None:
         ranked = sorted(engine.net_balances().items(), key=lambda row: row[1], reverse=True)
         season = engine.pending_x_season()
         liquidation = None if season else engine.pending_x_liquidation(since=int(now * 1000) - HIGHLIGHT_WINDOW)
@@ -403,7 +403,16 @@ class XAutoPoster:
                 number = season["number"]
                 standings = " · ".join(f"{r['agent'].lower()} {r['netSol'] - 10:+.2f}" for r in season["standings"])
                 key = f"season:{number}"
-                text = f"s{number} final / итоги s{number} · net paper sol\n{standings}\ns{number + 1} starts at 10 paper sol per agent."
+                winner = league.season_winner(season=number, min_exits=5) if league is not None else None
+                winner_line = ""
+                if winner:
+                    who = f"@{winner['handle']}" if winner.get("handle") else winner["name"]
+                    winner_line = f"\ntop user ai: {winner['name']} ({who}) {float(winner['netSol']) - 10:+.2f} sol"
+                text = (
+                    f"s{number} final / итоги s{number} · net paper sol\n"
+                    f"{standings}{winner_line}\n"
+                    f"s{number + 1} starts at 10 paper sol per agent."
+                )
                 card = x_cards.render_season_result_card(season)
             elif liquidation:
                 event_id, agent, rebuy = liquidation

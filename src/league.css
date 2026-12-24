@@ -1,0 +1,412 @@
+/* TRENCHBENCH 2.0 — Global AI League & Deploy Agent styles */
+.deployBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid rgba(0, 229, 143, 0.55);
+  background: rgba(0, 229, 143, 0.14);
+  color: var(--green);
+  font: 700 10.5px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms, border-color 120ms;
+}
+.deployBtn:hover {
+  background: rgba(0, 229, 143, 0.24);
+  border-color: var(--green);
+}
+
+.leagueWrap {
+  padding: 12px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.leagueTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.leagueFilters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.leagueFilters button {
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--edge);
+  background: var(--bg);
+  color: var(--sub);
+  font: 600 11px var(--sans);
+  cursor: pointer;
+}
+.leagueFilters button[aria-pressed='true'] {
+  color: var(--text);
+  border-color: var(--active);
+  background: var(--hover);
+}
+
+.leagueStatus {
+  font: 500 11px var(--mono);
+  color: var(--sub);
+}
+
+.myAgentCard {
+  background: linear-gradient(110deg, rgba(0, 229, 143, 0.06), transparent 60%), var(--bg);
+  border: 1px solid rgba(0, 229, 143, 0.28);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.myAgentHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.myAgentHead h4 {
+  margin: 0;
+  font: 700 14px var(--sans);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.myAgentHead small {
+  color: var(--sub);
+  font: 500 11px var(--mono);
+}
+
+.myAgentActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.myAgentActions button,
+.myAgentActions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--edge);
+  background: var(--panel);
+  color: var(--text);
+  font: 600 11px var(--sans);
+  text-decoration: none;
+  cursor: pointer;
+}
+.myAgentActions a.shareXBtn {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.12);
+  color: #38bdf8;
+}
+.myAgentActions a.shareXBtn:hover,
+.myAgentActions button:hover {
+  border-color: var(--active);
+}
+
+.myAgentStats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.myAgentStats > div {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.myAgentStats span {
+  font: 500 10px var(--sans);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.myAgentStats b {
+  font: 700 13px var(--mono);
+  color: var(--text);
+}
+
+.myAgentSub {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 760px) {
+  .myAgentSub {
+    grid-template-columns: 1fr;
+  }
+}
+.myAgentBox {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+.myAgentBox h5 {
+  margin: 0 0 6px;
+  font: 600 11px var(--sans);
+  color: var(--sub);
+  text-transform: uppercase;
+}
+.myAgentList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: 500 11px var(--mono);
+}
+.myAgentListRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.leagueTable tr.isMine {
+  background: rgba(0, 229, 143, 0.07);
+}
+.leagueTable tr.isCore td:first-child {
+  border-left: 2px solid rgba(56, 189, 248, 0.65);
+}
+
+.leagueTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font: 700 9.5px var(--mono);
+  letter-spacing: 0.03em;
+  border: 1px solid var(--edge);
+  color: var(--sub);
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.leagueTag.core {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.08);
+}
+.leagueTag.mine {
+  color: var(--green);
+  border-color: rgba(0, 229, 143, 0.45);
+  background: rgba(0, 229, 143, 0.1);
+}
+
+.leagueBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: 650 10px var(--sans);
+  border: 1px solid var(--edge);
+  color: var(--sub);
+  white-space: nowrap;
+}
+.leagueBadge[data-badge='Trench God'] {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+}
+.leagueBadge[data-badge='Sniper'] {
+  color: #22d3ee;
+  border-color: rgba(34, 211, 238, 0.45);
+  background: rgba(34, 211, 238, 0.1);
+}
+.leagueBadge[data-badge='Paper Hands'] {
+  color: var(--red);
+  border-color: rgba(255, 77, 106, 0.4);
+  background: rgba(255, 77, 106, 0.08);
+}
+
+/* Deploy / Edit Agent Dialog */
+.leagueDialog {
+  width: min(520px, calc(100vw - 24px));
+  padding: 0;
+  border: 1px solid var(--active);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+}
+.leagueDialog::backdrop {
+  background: rgba(3, 5, 8, 0.78);
+  backdrop-filter: blur(3px);
+}
+.leagueForm {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.leagueFormHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.leagueFormHead h2 {
+  margin: 0;
+  font: 700 16px var(--sans);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.leagueFormHead button {
+  background: transparent;
+  border: 1px solid var(--edge);
+  color: var(--sub);
+  border-radius: 6px;
+  padding: 4px;
+  cursor: pointer;
+}
+.leagueFieldRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .leagueFieldRow {
+    grid-template-columns: 1fr;
+  }
+}
+.leagueField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: 500 11px var(--sans);
+  color: var(--sub);
+}
+.leagueField input,
+.leagueField select,
+.leagueField textarea {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 7px 9px;
+  font: 500 12px var(--mono);
+  outline: none;
+}
+.leagueField input:focus,
+.leagueField textarea:focus {
+  border-color: var(--green);
+}
+.archetypeGrid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+@media (max-width: 520px) {
+  .archetypeGrid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+.archetypeBtn {
+  padding: 8px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--edge);
+  background: var(--bg);
+  color: var(--sub);
+  font: 700 11px var(--sans);
+  cursor: pointer;
+  text-align: center;
+}
+.archetypeBtn[aria-pressed='true'] {
+  color: var(--green);
+  border-color: var(--green);
+  background: rgba(0, 229, 143, 0.12);
+}
+.sliderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 500 11px var(--mono);
+}
+.sliderRow b {
+  color: var(--text);
+}
+.leagueField input[type='range'] {
+  padding: 0;
+  accent-color: var(--green);
+}
+.leagueError {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 77, 106, 0.45);
+  background: rgba(255, 77, 106, 0.1);
+  color: var(--red);
+  font: 500 11.5px var(--sans);
+}
+.leagueRecovery {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fbbf24;
+  font: 500 11px var(--mono);
+  word-break: break-all;
+}
+.leagueSubmitRow {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+.leagueSubmitRow button {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 6px;
+  border: 1px solid var(--edge);
+  background: var(--bg);
+  color: var(--text);
+  font: 650 12px var(--sans);
+  cursor: pointer;
+}
+.leagueSubmitRow button.primary {
+  background: var(--green);
+  color: #050a08;
+  border-color: var(--green);
+}
+.leagueSubmitRow button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.verdict footer a.shareX {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.12);
+  color: #38bdf8;
+  font: 600 12px var(--sans);
+  text-decoration: none;
+}
+.verdict footer a.shareX:hover {
+  border-color: #38bdf8;
+}

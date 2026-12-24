@@ -20,6 +20,7 @@ import { copy, setLang, translateSide, useLang } from './i18n.ts'
 import { BootScreen } from './BootScreen.tsx'
 import { PlayerProvider, Points } from './Player.tsx'
 import './player.css'
+import './league.css'
 import { netArena } from './accounting.ts'
 import { Season } from './Season.tsx'
 

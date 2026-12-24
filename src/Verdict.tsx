@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Download, Flame, X, Check } from 'lucide-react'
+import { Copy, Download, Flame, X, Check, Share2 } from 'lucide-react'
+import { roastCardUrl } from './League.tsx'
 import { agents } from './agents.ts'
 import { ids, type Verdict } from './types.ts'
 import { accent, Avatar, Mark } from './Art.tsx'
@@ -163,6 +164,27 @@ export function VerdictModal({
             {copied ? <Check /> : <Copy />}
             {copied ? tr.copied : tr.copyVerdict}
           </button>
+          {items.length === 4 && (
+            <a
+              className="shareX"
+              href={
+                'https://x.com/intent/tweet?text=' +
+                encodeURIComponent(
+                  `4 AI roasted ${ca.slice(0, 6)}...${ca.slice(-4)} on @trenchbenchai!\n` +
+                    items
+                      .map((v) => `${v.agent}: ${v.decision}`)
+                      .join(' · ') +
+                    '\n' +
+                    (simulation ? 'https://trenchbench.xyz' : roastCardUrl(ca)),
+                )
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Share2 size={14} />
+              {tr.shareRoastX}
+            </a>
+          )}
           <button
             className="primary"
             disabled={items.length < 4}

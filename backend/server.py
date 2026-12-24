@@ -16,6 +16,7 @@ import httpx
 
 import agents_ai
 from arena_engine import AGENT_RULES, IDS, ArenaEngine
+from league import LeagueEngine, LeagueError, rank_badge
 from market import MarketFeed
 import tts
 import x_cards
@@ -76,6 +77,7 @@ def _load_env_file(path: Path) -> None:
 class ArenaService:
     def __init__(self, *, db_path: str, dist_dir: str):
         self.engine = ArenaEngine(db_path)
+        self.league = LeagueEngine(db_path, db=self.engine.db)
         self.market = MarketFeed()
         self.dist_dir = Path(dist_dir)
         self.clients: set[web.WebSocketResponse] = set()
@@ -93,6 +95,7 @@ class ArenaService:
         except ValueError:
             self._viewer_limit = 0
         self._roast_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        self._roast_meta: dict[str, tuple[float, str, float | None]] = {}
         self._roast_day: tuple[str, int] = ("", 0)
         self._peaks: dict[int, float] = {}
         self._tasks: list[asyncio.Task] = []
@@ -178,9 +181,14 @@ class ArenaService:
             try:
                 await asyncio.sleep(2.5)
                 assert self.http is not None
-                mints = [p["mint"] for p in self.engine.positions if p.get("mint")]
+                async with self.lock:
+                    core_mints = [p["mint"] for p in self.engine.positions if p.get("mint")]
+                    league_mints = self.league.active_mints(season=self.engine.season)
+                mints = list(dict.fromkeys(core_mints + league_mints))
                 if not mints:
                     # Still check for liquidated agents needing auto-rebuy
+                    async with self.lock:
+                        self.league.tick_market({}, season=self.engine.season)
                     await self._check_liquidations()
                     continue
                 quotes = await self.market.fetch_tokens_batch(self.http, mints)
@@ -216,6 +224,7 @@ class ArenaService:
                             to_close.append((dict(p), q["mc"], "Flat Rotate", q))
                         elif age_s >= rule["max_hold_s"]:
                             to_close.append((dict(p), q["mc"], "Time Exit", q))
+                    self.league.tick_market(quotes, season=self.engine.season)
                 for p, exit_mc, reason, q in to_close:
                     pct_val = round((exit_mc / p["entry"] - 1.0) * 100.0, 1)
                     body, body_ru = await agents_ai.trade_commentary(
@@ -329,6 +338,9 @@ class ArenaService:
             try:
                 assert self.http is not None
                 candidates = await self.market.discover_candidates(self.http)
+                if candidates:
+                    async with self.lock:
+                        self.league.tick_market({}, candidates, season=self.engine.season)
                 evaluated = 0
                 bought = False
                 for token in candidates[:12]:
@@ -641,8 +653,12 @@ class ArenaService:
             events = self.engine.make_roast_events(ca, verdicts_raw)
             frame = self.engine.commit_frame(feed_added=list(reversed(events)))
         self._roast_cache[ca] = (now, events)
+        tok_sym = str((token or {}).get("symbol") or "").strip()
+        tok_mc = float((token or {}).get("mc") or 0) or None
+        self._roast_meta[ca] = (now, tok_sym, tok_mc)
         if len(self._roast_cache) > 500:
             self._roast_cache = {k: v for k, v in self._roast_cache.items() if now - v[0] < ROAST_CACHE_TTL_S}
+            self._roast_meta = {k: v for k, v in self._roast_meta.items() if k in self._roast_cache}
         await self._broadcast(frame)
         return web.json_response(events)
 
@@ -687,7 +703,7 @@ class ArenaService:
             try:
                 assert self.http is not None
                 leaderboard = self._leaderboard_summary()
-                await self.x_poster.tick(self.http, self.engine, self.market, leaderboard)
+                await self.x_poster.tick(self.http, self.engine, self.market, leaderboard, league=self.league)
                 if self._review:
                     await self._review.collect(self.x_poster, self.http, leaderboard)
             except asyncio.CancelledError:
@@ -747,6 +763,93 @@ class ArenaService:
             headers={"Cache-Control": "no-store"},
         )
 
+
+    async def handle_x_replies(self, request: web.Request) -> web.Response:
+        expected = os.getenv("X_AUTH_SECRET", "").strip()
+        provided = request.query.get("key", "")
+        if not expected or not secrets.compare_digest(provided, expected):
+            return web.json_response({"error": "forbidden"}, status=403)
+        if not self.x_poster.is_connected():
+            return web.Response(text="X not connected", status=503)
+        assert self.http is not None
+        from urllib.parse import quote
+        import x_autoposter as xa
+
+        tok = await self.x_poster._ensure_access_token(self.http)
+        if not tok:
+            return web.Response(text="Failed to refresh X token", status=503)
+
+        now = time.time()
+        start_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 3 * 3600))
+        queries = [
+            "(from:pumpdotfun OR from:solana OR from:aeyakovenko OR from:mert OR from:0xMert_ OR from:blknoiz06 OR from:MustStopMurad OR from:frankdegods OR from:rajgokal) -is:retweet -is:reply",
+            "(from:aixbt_agent OR from:truth_terminal OR from:SolanaFloor OR from:DegenerateNews OR from:JupiterExchange OR from:dexscreener OR from:RaydiumProtocol OR from:phantom) -is:retweet -is:reply",
+        ]
+        cands = []
+        for q in queries:
+            try:
+                r = await self.http.get(
+                    f"{xa.API_BASE}/tweets/search/recent",
+                    headers={"Authorization": f"Bearer {tok}"},
+                    params={
+                        "query": q,
+                        "start_time": start_iso,
+                        "max_results": 15,
+                        "tweet.fields": "author_id,public_metrics,created_at",
+                        "expansions": "author_id",
+                        "user.fields": "username,public_metrics",
+                    },
+                    timeout=12,
+                )
+                if r.status_code != 200:
+                    continue
+                d = r.json() or {}
+                users = {str(u["id"]): u for u in (d.get("includes") or {}).get("users") or []}
+                for tw in d.get("data") or []:
+                    tid = str(tw.get("id") or "")
+                    u = users.get(str(tw.get("author_id") or "")) or {}
+                    uname = str(u.get("username") or "anon")
+                    clean = xa.TCO_RE.sub("", str(tw.get("text") or "")).strip()
+                    if len(clean) < 20:
+                        continue
+                    pm = tw.get("public_metrics") or {}
+                    likes = int(pm.get("like_count") or 0)
+                    replies = int(pm.get("reply_count") or 0)
+                    cands.append((likes * 2 + replies * 3, tid, uname, clean, likes, str(tw.get("created_at") or "")[:16]))
+            except Exception:
+                pass
+
+        cands.sort(reverse=True)
+        top = cands[:6]
+        lb = self._leaderboard_summary()
+        cards_html = []
+        for _, tid, uname, clean, likes, created in top:
+            draft = await self.x_poster._compose_ct_reply(self.http, uname, clean, lb) or "trenches never sleep"
+            intent = f"https://x.com/intent/tweet?in_reply_to={quote(tid)}&text={quote(draft)}"
+            orig_url = f"https://x.com/{quote(uname)}/status/{quote(tid)}"
+            cards_html.append(
+                f"<div style='background:#0d1118;border:1px solid #202938;border-radius:12px;padding:16px;margin-bottom:14px'>"
+                f"<div style='color:#38bdf8;font-size:13px;margin-bottom:6px'><b>@{html.escape(uname)}</b> · ❤️ {likes} · {html.escape(created)} UTC · "
+                f"<a href='{orig_url}' target='_blank' style='color:#94a3b8'>оригинал ↗</a></div>"
+                f"<div style='color:#cbd5e1;font-size:14px;margin-bottom:10px'>{html.escape(clean[:260])}</div>"
+                f"<div style='background:#06080c;border:1px solid #1e293b;border-radius:8px;padding:10px;color:#22c55e;font-size:15px;margin-bottom:12px'>{html.escape(draft)}</div>"
+                f"<a href='{intent}' target='_blank' style='display:inline-block;background:#22c55e;color:#050608;font-weight:700;padding:8px 16px;border-radius:8px;text-decoration:none'>⚡ Ответить в X (1 клик)</a>"
+                f"</div>"
+            )
+
+        body = (
+            "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>TRENCHBENCH · 1-Click CT Replies</title></head>"
+            "<body style='background:#050608;color:#ecf0f6;font-family:system-ui,monospace;max-width:760px;margin:24px auto;padding:0 16px'>"
+            "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:18px'>"
+            "<h2 style='margin:0'>TRENCHBENCH · 1-Click CT Replies</h2>"
+            f"<a href='/api/v1/x/replies?key={quote(provided)}' style='color:#38bdf8;text-decoration:none;border:1px solid #202938;padding:6px 12px;border-radius:8px'>🔄 Обновить свежие</a>"
+            "</div>"
+            + ("".join(cards_html) if cards_html else "<p style='color:#94a3b8'>За последние 3 часа свежих постов от топ-аккаунтов нет — нажми Обновить чуть позже.</p>")
+            + "</body></html>"
+        )
+        return web.Response(text=body, content_type="text/html", headers={"Cache-Control": "no-store"})
+
     async def handle_x_status(self, request: web.Request) -> web.Response:
         return web.json_response(
             {
@@ -762,6 +865,168 @@ class ArenaService:
         async with self.lock:
             png = x_cards.render_standings_card(self.engine)
         return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "public, max-age=15"})
+
+    def _core_leaderboard_entries(self) -> list[dict[str, Any]]:
+        core_arch = {"APE": "sniper", "META": "narrative", "BOOMER": "value", "FADE": "fade"}
+        net_bal = self.engine.net_balances()
+        eq_bal = self.engine.balances()
+        open_counts = {a: sum(1 for p in self.engine.positions if p["agent"] == a) for a in IDS}
+        entries: list[dict[str, Any]] = []
+        for a in IDS:
+            net_sol = float(net_bal[a])
+            pnl_pct = round(((net_sol - 10.0) / 10.0) * 100.0, 2)
+            wins = int(self.engine.wins.get(a, 0))
+            exits = int(self.engine.exits.get(a, 0))
+            win_rate = round((wins / exits) * 100.0, 1) if exits > 0 else 0.0
+            entries.append(
+                {
+                    "id": a,
+                    "name": a,
+                    "handle": "trenchbenchai",
+                    "archetype": core_arch[a],
+                    "cashSol": round(float(self.engine.cash[a]), 4),
+                    "equitySol": round(float(eq_bal[a]), 4),
+                    "netSol": net_sol,
+                    "pnlPct": pnl_pct,
+                    "wins": wins,
+                    "exits": exits,
+                    "winRate": win_rate,
+                    "rebuys": int(self.engine.rebuys.get(a, 0)),
+                    "openCount": open_counts[a],
+                    "season": self.engine.season,
+                    "isCore": True,
+                    "badge": rank_badge(net_sol, win_rate, exits),
+                }
+            )
+        return entries
+
+    async def handle_league_leaderboard(self, request: web.Request) -> web.Response:
+        try:
+            limit = max(1, min(100, int(request.query.get("limit", "50"))))
+        except ValueError:
+            limit = 50
+        async with self.lock:
+            core = self._core_leaderboard_entries()
+            full = self.league.leaderboard(core, season=self.engine.season, limit=250)
+            season = self.engine.season
+        return web.json_response(
+            {"season": season, "totalAgents": len(full), "entries": full[:limit]},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def handle_league_create_agent(self, request: web.Request) -> web.Response:
+        try:
+            data = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "invalid_payload"}, status=400)
+
+        ip = _client_ip(request)
+        try:
+            async with self.lock:
+                agent, owner_token = self.league.create_agent(
+                    name=data.get("name", ""),
+                    archetype=str(data.get("archetype") or "sniper").lower(),
+                    handle=data.get("handle", ""),
+                    persona=data.get("persona", ""),
+                    ip=ip,
+                    season=self.engine.season,
+                    params=data,
+                )
+        except LeagueError as exc:
+            return web.json_response({"error": str(exc)}, status=exc.status)
+        except (TypeError, ValueError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"agent": agent, "ownerToken": owner_token}, status=201)
+
+    async def handle_league_get_agent(self, request: web.Request) -> web.Response:
+        agent_id = request.match_info.get("id", "").strip()
+        async with self.lock:
+            detail = self.league.get_agent_detail(agent_id)
+            if not detail:
+                return web.json_response({"error": "not_found"}, status=404)
+            core = self._core_leaderboard_entries()
+            board = self.league.leaderboard(core, season=detail["agent"]["season"], limit=250)
+        rank = next((item["rank"] for item in board if item["id"] == agent_id), len(board))
+        agent_net = float(detail["agent"]["netSol"])
+        beating_core = sum(1 for c in core if agent_net > float(c["netSol"]))
+        detail["rank"] = rank
+        detail["totalAgents"] = len(board)
+        detail["beatingCore"] = beating_core
+        return web.json_response(detail, headers={"Cache-Control": "no-store"})
+
+    async def handle_league_patch_agent(self, request: web.Request) -> web.Response:
+        agent_id = request.match_info.get("id", "").strip()
+        try:
+            data = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "invalid_payload"}, status=400)
+
+        token = request.headers.get("X-Agent-Token", "").strip() or str(data.get("ownerToken") or "").strip()
+        try:
+            async with self.lock:
+                updated = self.league.update_agent(
+                    agent_id,
+                    token,
+                    archetype=str(data["archetype"]).lower() if "archetype" in data and data["archetype"] is not None else None,
+                    handle=data.get("handle") if "handle" in data else None,
+                    persona=data.get("persona") if "persona" in data else None,
+                    name=data.get("name") if "name" in data else None,
+                    params=data,
+                )
+        except LeagueError as exc:
+            return web.json_response({"error": str(exc)}, status=exc.status)
+        except (TypeError, ValueError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"agent": updated})
+
+    async def handle_agent_card_png(self, request: web.Request) -> web.Response:
+        agent_id = request.match_info.get("id", "").strip()
+        async with self.lock:
+            detail = self.league.get_agent_detail(agent_id, history_limit=1)
+            if not detail:
+                return web.json_response({"error": "not_found"}, status=404)
+            core = self._core_leaderboard_entries()
+            board = self.league.leaderboard(core, season=detail["agent"]["season"], limit=250)
+        rank = next((item["rank"] for item in board if item["id"] == agent_id), len(board))
+        agent_net = float(detail["agent"]["netSol"])
+        beating_core = sum(1 for c in core if agent_net > float(c["netSol"]))
+        png = x_cards.render_agent_card(
+            detail["agent"], rank=rank, total_agents=len(board), beating_core=beating_core
+        )
+        return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "public, max-age=15"})
+
+    async def handle_roast_card_png(self, request: web.Request) -> web.Response:
+        ca = request.match_info.get("ca", "").strip()
+        if not BASE58_CA_RE.match(ca):
+            return web.json_response({"error": "invalid_ca"}, status=400)
+        events: list[dict[str, Any]] | None = None
+        symbol = ""
+        mc_usd: float | None = None
+        cached = self._roast_cache.get(ca)
+        if cached:
+            events = cached[1]
+            meta = self._roast_meta.get(ca)
+            if meta:
+                symbol, mc_usd = meta[1], meta[2]
+        if not events:
+            async with self.lock:
+                found = [e for e in self.engine.feed if e.get("kind") == "ROASTS" and e.get("ca") == ca]
+            if found:
+                # Latest verdict per agent
+                by_ag: dict[str, dict[str, Any]] = {}
+                for e in found:
+                    ag = str(e.get("agent") or "")
+                    if ag and ag not in by_ag:
+                        by_ag[ag] = e
+                events = list(by_ag.values())
+        if not events:
+            return web.json_response({"error": "roast_not_found"}, status=404)
+        png = x_cards.render_roast_card(ca, symbol, mc_usd, events)
+        return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "public, max-age=60"})
 
     async def handle_index(self, request: web.Request) -> web.StreamResponse:
         index_file = self.dist_dir / "index.html"
@@ -792,8 +1057,8 @@ def create_app(*, db_path: str | None = None, dist_dir: str | None = None) -> we
         if origin in allowed_origins:
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Vary"] = "Origin"
-        resp.headers["Access-Control-Allow-Methods"] = "GET,POST,OPTIONS"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        resp.headers["Access-Control-Allow-Methods"] = "GET,POST,PATCH,OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type,X-Agent-Token"
         return resp
 
     app = web.Application(middlewares=[cors_mw], client_max_size=16 * 1024)
@@ -807,9 +1072,16 @@ def create_app(*, db_path: str | None = None, dist_dir: str | None = None) -> we
     app.router.add_post("/api/v1/arena/roast", svc.handle_roast)
     app.router.add_get("/api/v1/arena/tts", svc.handle_tts)
     app.router.add_get("/api/v1/arena/card.png", svc.handle_card_png)
+    app.router.add_get("/api/v1/league/leaderboard", svc.handle_league_leaderboard)
+    app.router.add_post("/api/v1/league/agents", svc.handle_league_create_agent)
+    app.router.add_get("/api/v1/league/agents/{id}", svc.handle_league_get_agent)
+    app.router.add_patch("/api/v1/league/agents/{id}", svc.handle_league_patch_agent)
+    app.router.add_get("/api/v1/cards/agent/{id}.png", svc.handle_agent_card_png)
+    app.router.add_get("/api/v1/cards/roast/{ca}.png", svc.handle_roast_card_png)
     app.router.add_get("/api/v1/x/auth", svc.handle_x_auth)
     app.router.add_get("/api/v1/x/callback", svc.handle_x_callback)
     app.router.add_get("/api/v1/x/status", svc.handle_x_status)
+    app.router.add_get("/api/v1/x/replies", svc.handle_x_replies)
     app.router.add_get("/health", svc.handle_health)
     app.router.add_get("/", svc.handle_index)
     return app

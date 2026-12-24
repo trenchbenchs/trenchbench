@@ -17,6 +17,7 @@ import {
   TrendingUp,
   TrendingDown,
   X,
+  Zap,
 } from 'lucide-react'
 import { copy, useLang } from './i18n.ts'
 import { mc, money, signed, tone } from './format.ts'
@@ -319,7 +320,15 @@ export function Points() {
   )
 }
 
-export function PlayerBar({ showPositions }: { showPositions: () => void }) {
+export function PlayerBar({
+  showPositions,
+  onDeployAgent,
+  hasAgent,
+}: {
+  showPositions: () => void
+  onDeployAgent?: () => void
+  hasAgent?: boolean
+}) {
   const { account, snapshot: s, reset, shareFailed } = usePlayer()
   const lang = useLang(),
     t = copy[lang]
@@ -354,6 +363,12 @@ export function PlayerBar({ showPositions }: { showPositions: () => void }) {
         {t.open} <b>{account.positions.length}</b>
       </button>
       <div className="playerActions">
+        {onDeployAgent && (
+          <button className="deployBtn" onClick={onDeployAgent}>
+            <Zap size={12} />
+            <span>{hasAgent ? t.league.editAgent : t.league.deployBtn}</span>
+          </button>
+        )}
         <button
           className="shareRank"
           title={t.shareResultHint}
