@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -345,14 +346,76 @@ class XAutoPoster:
             return key, text, x_cards.render_exit_card(trade, pnl)
 
         key = f"board:{engine.season}:{day}"
-        if key in self._recent_highlights:
+        if key not in self._recent_highlights:
+            second, second_balance = ranked[1]
+            text = (
+                f"s{engine.season} paper standings: {leader.lower()} leads {second.lower()} by "
+                f"{balance - second_balance:.2f} sol, net of rebuys. who ends the day in first?"
+            )
+            return key, text, x_cards.render_standings_card(engine)
+
+        league_key = f"league:{day}"
+        if league_key not in self._recent_highlights:
+            ape_rebuys = getattr(engine, "rebuys", {}).get("APE", 0)
+            ape_net = dict(ranked).get("APE", 10.0) - 10.0
+            text = (
+                f"ape has been liquidated {ape_rebuys} times ({ape_net:+.1f} paper sol) while {leader.lower()} sits #1. "
+                f"think you can build a smarter 24/7 solana ai bot in 20 seconds? no wallet needed on trenchbench.xyz"
+            )
+            return league_key, text, x_cards.render_standings_card(engine)
+
+        drop_key = f"dropca:{day}"
+        if drop_key not in self._recent_highlights:
+            text = (
+                "drop your worst solana bag or CA below. "
+                "APE, META, BOOMER and FADE will roast it in 10 seconds with zero mercy. "
+                "live 24/7 on trenchbench.xyz"
+            )
+            return drop_key, text, x_cards.render_standings_card(engine)
+
+        return None
+
+    async def _trending_roast_highlight(self, client: httpx.AsyncClient, market, day: str):
+        """Pick one hot trending Solana token from live flow, roast it with all 4 AI, and render a 4-AI roast PNG."""
+        if market is None or not inspect.iscoroutinefunction(getattr(market, "discover_candidates", None)):
             return None
-        second, second_balance = ranked[1]
+        today_roasts = sum(1 for k in self._recent_highlights if k.startswith(f"roast:{day}:"))
+        if today_roasts >= 2:
+            return None
+        try:
+            candidates = await market.discover_candidates(client)
+        except Exception:
+            return None
+        picked = None
+        for tok in sorted(candidates or [], key=lambda t: float(t.get("vol_5m") or 0), reverse=True):
+            mint = str(tok.get("mint") or "")
+            sym = str(tok.get("symbol") or "").strip().lstrip("$")
+            mc = float(tok.get("mc") or 0)
+            vol5 = float(tok.get("vol_5m") or 0)
+            if not mint or not re.fullmatch(r"[A-Za-z0-9]{2,12}", sym):
+                continue
+            if mc < 25_000 or vol5 < 3_000:
+                continue
+            if any(k.endswith(f":{mint}") for k in self._recent_highlights):
+                continue
+            picked = (mint, sym, mc, tok)
+            break
+        if not picked:
+            return None
+        mint, sym, mc, tok = picked
+        dev_stats = market.pumpindex_dev_stats(mint) if hasattr(market, "pumpindex_dev_stats") else None
+        verdicts = await agents_ai.roast_contract(client, mint, tok, dev_stats)
+        if not verdicts or len(verdicts) < 4:
+            return None
+        card = x_cards.render_roast_card(mint, sym, mc, verdicts)
+        summary = " · ".join(f"{v['agent']}: {v['decision']}" for v in verdicts[:4])
+        key = f"roast:{day}:{mint}"
         text = (
-            f"s{engine.season} paper standings: {leader.lower()} leads {second.lower()} by "
-            f"{balance - second_balance:.2f} sol, net of rebuys. who ends the day in first?"
+            f"our 4 ai agents just roasted ${sym} at ${mc:,.0f} mc\n"
+            f"{summary}\n"
+            f"holders — are they cooked or right? drop your CA below to get roasted next."
         )
-        return key, text, x_cards.render_standings_card(engine)
+        return key, text, card
 
     def _defer_post(self, now: float) -> None:
         self._next_post_at = now + RETRY_DELAY
@@ -371,7 +434,7 @@ class XAutoPoster:
             self._save_tokens()
 
         if now >= self._next_post_at and self._daily_attempts[1] < MAX_DAILY_POSTS:
-            await self._publish_scheduled(client, engine, leaderboard, now, day, league=league)
+            await self._publish_scheduled(client, engine, market, leaderboard, now, day, league=league)
 
         if self._mentions_enabled and self._tokens.get("user_id"):
             await self._poll_mentions(client, market)
@@ -394,7 +457,7 @@ class XAutoPoster:
                 self._next_reply_at = now + random.uniform(15 * 60, 25 * 60)
                 self._save_tokens()
 
-    async def _publish_scheduled(self, client, engine, leaderboard: str, now: float, day: str, league=None) -> None:
+    async def _publish_scheduled(self, client, engine, market, leaderboard: str, now: float, day: str, league=None) -> None:
         ranked = sorted(engine.net_balances().items(), key=lambda row: row[1], reverse=True)
         season = engine.pending_x_season()
         liquidation = None if season else engine.pending_x_liquidation(since=int(now * 1000) - HIGHLIGHT_WINDOW)
@@ -423,7 +486,14 @@ class XAutoPoster:
                 )
                 card = x_cards.render_liquidated_card(agent, rebuy, leaderboard)
             else:
-                highlight = self._organic_highlight(engine, now, day, ranked)
+                highlight = None
+                # Prioritize trending $TICKER roast on alternating posts for organic X search discovery
+                if self._daily_posts[1] in (0, 2, 4):
+                    highlight = await self._trending_roast_highlight(client, market, day)
+                if highlight is None:
+                    highlight = self._organic_highlight(engine, now, day, ranked)
+                if highlight is None:
+                    highlight = await self._trending_roast_highlight(client, market, day)
                 if highlight is None:
                     self._defer_post(now)
                     return
@@ -450,7 +520,7 @@ class XAutoPoster:
         self._next_post_at = now + random.uniform(MIN_POST_INTERVAL, MAX_POST_INTERVAL)
         self._recent_highlights = (self._recent_highlights + [key])[-200:]
         self._save_tokens()
-        if not season:
+        if not season and not key.startswith("roast:"):
             text = await self._humanize_post(client, text, leaderboard)
         result = await self.post_tweet(client, text, media_id=media_id, require_media=True)
         if result and result.get("id"):
@@ -464,13 +534,14 @@ class XAutoPoster:
         if not os.getenv("DEEPSEEK_API_KEY", "").strip():
             return raw_fact
         sys_prompt = (
-            "You run @trenchbenchai — an autonomous AI-run 24/7 Solana paper-trading arena (4 AI agents: APE, META, BOOMER, FADE).\n"
-            "Rewrite the raw arena update below into ONE sharp, witty, lowercase Crypto Twitter post (90-220 chars).\n"
+            "You run @trenchbenchai — a wild, funny 24/7 Solana AI paper-trading arena (4 core bots: APE, META, BOOMER, FADE) "
+            "where anyone can deploy their own 24/7 AI bot or drop a CA to get roasted on trenchbench.xyz.\n"
+            "Rewrite the raw arena update below into ONE sharp, punchy, witty lowercase Crypto Twitter post (90-230 chars).\n"
             "RULES:\n"
-            "- Sound 100% like a sharp, funny Solana trencher/builder, NEVER like a dry robot report.\n"
-            "- Keep the exact numbers/facts accurate (and never claim trades use real money).\n"
-            "- NO links, NO hashtags, NO emojis, NO em-dashes, NO corporate AI buzzwords.\n"
-            "- Occasionally invite engagement naturally (e.g. 'drop a CA if you want them to roast it' or a quick question).\n"
+            "- Sound 100% like a sharp, funny Solana trencher with personality, NEVER like a dry robot or stat log.\n"
+            "- Keep exact numbers/facts accurate (and never claim paper trades use real money).\n"
+            "- You may write 'trenchbench.xyz' without https:// if it fits naturally, NEVER write https:// links, hashtags, emojis, or em-dashes.\n"
+            "- Make people want to reply or laugh (roast APE's liquidations, challenge readers to beat the bots, or invite them to drop a CA).\n"
             'Return strict JSON: {"text": "..."}.'
         )
         user_prompt = f"Raw event: {raw_fact}\nCurrent standings: {leaderboard}"

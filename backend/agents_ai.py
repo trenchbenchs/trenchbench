@@ -4,6 +4,7 @@ import logging
 import os
 import random
 import re
+import time
 from typing import Any
 
 import httpx
@@ -11,6 +12,7 @@ import httpx
 log = logging.getLogger(__name__)
 
 DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+_deepseek_backoff_until: float = 0.0
 
 AGENT_PERSONAS = {
     "APE": (
@@ -184,8 +186,9 @@ def _extract_json(raw: str) -> dict | None:
 
 
 async def _deepseek_json(client: httpx.AsyncClient, system: str, user: str, *, max_tokens: int = 450) -> dict | None:
+    global _deepseek_backoff_until
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    if not key:
+    if not key or time.time() < _deepseek_backoff_until:
         return None
     model = os.getenv("TRENCHBENCH_MODEL", "deepseek-chat").strip() or "deepseek-chat"
     try:
@@ -204,6 +207,10 @@ async def _deepseek_json(client: httpx.AsyncClient, system: str, user: str, *, m
             },
             timeout=18,
         )
+        if r.status_code == 402:
+            _deepseek_backoff_until = time.time() + 900.0
+            log.warning("deepseek status=402 (pausing LLM calls for 15m)")
+            return None
         if r.status_code != 200:
             log.warning("deepseek status=%s", r.status_code)
             return None
@@ -364,8 +371,9 @@ async def decide_trade(
     cap_sol: float,
     cash_sol: float,
     open_count: int = 0,
+    use_llm: bool = True,
 ) -> tuple[str, float, str, str]:
-    """Ask DeepSeek to analyze real Solana trench metrics + narrative like a top trencher and decide BUY vs SKIP."""
+    """Analyze real Solana trench metrics + narrative and decide BUY vs SKIP (uses DeepSeek only when use_llm=True)."""
     is_pump_curve = token.get("dex_id") == "pumpfun" or str(token.get("mint", "")).endswith("pump")
     mc = max(1.0, float(token.get("mc") or 1.0))
     liq_usd = float(token.get("liquidity_usd") or 0)
@@ -375,15 +383,36 @@ async def decide_trade(
     zone = "PRE-MIGRATION SWEET SPOT ($25K-$69K)" if (is_pump_curve and 25_000 <= mc <= 69_000) else ("MICRO CAP" if mc < 25_000 else "GRADUATED / MID-CAP")
     bs_ratio = token["buys_5m"] / max(1, token["sells_5m"])
     pi = token.get("pumpindex") or {}
-    dev_flag = ""
-    if pi and pi.get("dev_total"):
-        migs = int(pi.get("dev_migs") or 0)
-        tot = int(pi.get("dev_total") or 0)
-        tag = "PROVEN MIGRATOR" if migs >= 1 else ("SERIAL FARMER/RUGGER" if tot >= 5 else "NEW DEV")
-        dev_flag = f"PumpIndex dev: {tag} ({migs}/{tot} migrations, best ATH ${int(pi.get('dev_best_ath') or 0):,})"
-
+    migs = int(pi.get("dev_migs") or 0)
+    tot = int(pi.get("dev_total") or 0)
     max_avail = round(min(cap_sol, max(0.15, cash_sol - 0.05)), 2)
     min_size = round(min(0.6, max(0.15, max_avail * 0.35)), 2)
+
+    if not use_llm:
+        serial_rugger = tot >= 5 and migs == 0
+        if serial_rugger:
+            en, ru = random.choice(_FALLBACK_SKIP[agent])
+            return "SKIP", 0.0, en, ru
+        should_buy = False
+        if agent == "APE":
+            should_buy = mc <= 120_000 and (turnover_5m >= 8.0 or bs_ratio >= 1.15 or open_count == 0)
+        elif agent == "META":
+            should_buy = (bs_ratio >= 1.2 and vol5 >= 1_500) or migs >= 1 or (open_count == 0 and vol5 >= 1_000)
+        elif agent == "BOOMER":
+            should_buy = (liq_usd >= 12_000 or is_pump_curve) and token["chg_5m"] < 90.0 and (bs_ratio >= 1.05 or open_count == 0)
+        elif agent == "FADE":
+            should_buy = bool(token.get("reverse_buy")) or ((token["chg_5m"] <= -2.0 or token["chg_1h"] <= -5.0) and vol5 >= 1_000)
+        if should_buy and max_avail >= 0.15:
+            size = round(min(max_avail, max(min_size, max_avail * (0.65 if token.get("reverse_buy") or migs >= 1 else 0.45))), 2)
+            en, ru = random.choice(_FALLBACK_BUY[agent])
+            return "BUY", size, en, ru
+        en, ru = random.choice(_FALLBACK_SKIP[agent])
+        return "SKIP", 0.0, en, ru
+
+    dev_flag = ""
+    if pi and pi.get("dev_total"):
+        tag = "PROVEN MIGRATOR" if migs >= 1 else ("SERIAL FARMER/RUGGER" if tot >= 5 else "NEW DEV")
+        dev_flag = f"PumpIndex dev: {tag} ({migs}/{tot} migrations, best ATH ${int(pi.get('dev_best_ath') or 0):,})"
     stance = (
         "You have 0 open positions right now — you're missing the tape! Pull the trigger on BUY if the flow/ticker is playable."
         if open_count == 0
@@ -429,7 +458,14 @@ async def trade_commentary(
     *,
     percent: float | None = None,
     reason: str = "",
+    use_llm: bool = True,
 ) -> tuple[str, str]:
+    if not use_llm:
+        if side == "BUY":
+            return random.choice(_FALLBACK_BUY[agent])
+        if side == "SKIP":
+            return random.choice(_FALLBACK_SKIP[agent])
+        return random.choice(_FALLBACK_SELL_WIN[agent] if (percent or 0) >= 0 else _FALLBACK_SELL_LOSS[agent])
     sys_prompt = (
         f"You are {AGENT_PERSONAS[agent]}\n"
         f"{_STYLE_RULES}\n"

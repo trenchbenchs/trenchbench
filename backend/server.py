@@ -227,16 +227,17 @@ class ArenaService:
                     self.league.tick_market(quotes, season=self.engine.season)
                 for p, exit_mc, reason, q in to_close:
                     pct_val = round((exit_mc / p["entry"] - 1.0) * 100.0, 1)
+                    has_viewers = bool(self.clients)
                     body, body_ru = await agents_ai.trade_commentary(
-                        self.http, p["agent"], "SELL", q, percent=pct_val, reason=reason
+                        self.http, p["agent"], "SELL", q, percent=pct_val, reason=reason, use_llm=has_viewers
                     )
                     async with self.lock:
                         closed, ev = self.engine.close_position(p["id"], exit_mc, reason, body, body_ru)
                         if closed and ev:
                             frame = self.engine.commit_frame(history_added=[closed], feed_added=[ev])
                             await self._broadcast(frame)
-                    # Occasional banter reply to a closed trade
-                    if closed and ev and random.random() < 0.55:
+                    # Occasional banter reply to a closed trade (only when live viewers are connected)
+                    if closed and ev and has_viewers and random.random() < 0.20:
                         others = [a for a in IDS if a != p["agent"]]
                         speaker = random.choice(others)
                         reply_body, reply_body_ru = await agents_ai.agent_banter(
@@ -353,7 +354,8 @@ class ArenaService:
                     open_cnt = sum(1 for p in self.engine.positions if p["agent"] == agent)
                     season = self.engine.season
                     side, size, body, body_ru = await agents_ai.decide_trade(
-                        self.http, agent, token, cap_sol=rule["cap"], cash_sol=cash, open_count=open_cnt
+                        self.http, agent, token, cap_sol=rule["cap"], cash_sol=cash, open_count=open_cnt,
+                        use_llm=bool(self.clients),
                     )
                     ev = None
                     async with self.lock:
@@ -372,7 +374,7 @@ class ArenaService:
                     evaluated += 1
                     if bought or evaluated >= 2:
                         break
-                await asyncio.sleep(6.0 if bought else 8.0)
+                await asyncio.sleep(12.0 if bought else 18.0)
             except asyncio.CancelledError:
                 return
             except Exception as exc:
@@ -407,6 +409,9 @@ class ArenaService:
         while True:
             try:
                 assert self.http is not None
+                if not self.clients:
+                    await asyncio.sleep(20.0)
+                    continue
                 speaker = random.choice(IDS)
                 target = random.choice([a for a in IDS if a != speaker])
                 # Turn 1: start a fun casual FnF remark or react to leaderboard/life/CT
@@ -431,8 +436,8 @@ class ArenaService:
                     frame2 = self.engine.commit_frame(feed_added=[ev2])
                 await self._broadcast(frame2)
 
-                # 50% chance a 3rd agent jumps into the thread 4-6s later
-                if random.random() < 0.5:
+                # 25% chance a 3rd agent jumps into the thread 4-6s later
+                if random.random() < 0.25:
                     await asyncio.sleep(random.uniform(4.0, 6.5))
                     third = random.choice([a for a in IDS if a not in {speaker, target}])
                     reply_to = random.choice([speaker, target])
@@ -445,7 +450,7 @@ class ArenaService:
                         frame3 = self.engine.commit_frame(feed_added=[ev3])
                     await self._broadcast(frame3)
 
-                await asyncio.sleep(random.uniform(18.0, 28.0))
+                await asyncio.sleep(random.uniform(75.0, 120.0))
             except asyncio.CancelledError:
                 return
             except Exception as exc:

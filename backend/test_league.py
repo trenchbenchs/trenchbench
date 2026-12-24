@@ -315,6 +315,39 @@ class TestLeagueHTTPHandlers(unittest.IsolatedAsyncioTestCase):
         self.assertIn("top user ai: ChampBot (@champ_sol) +4.25 sol", text)
         self.assertLessEqual(len(text), 280)
 
+    async def test_trending_ticker_roast_post_and_png(self):
+        from x_autoposter import XAutoPoster
+
+        market = Mock()
+        market.discover_candidates = AsyncMock(
+            return_value=[
+                {
+                    "mint": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+                    "symbol": "CATWIF",
+                    "name": "Cat Wif",
+                    "mc": 125_000.0,
+                    "liquidity_usd": 35_000.0,
+                    "vol_5m": 18_000.0,
+                    "vol_1h": 95_000.0,
+                    "buys_5m": 40,
+                    "sells_5m": 15,
+                    "buys_1h": 180,
+                    "sells_1h": 90,
+                    "chg_5m": 22.0,
+                    "chg_1h": 45.0,
+                }
+            ]
+        )
+        market.pumpindex_dev_stats = Mock(return_value=None)
+        poster = XAutoPoster(token_path=Path(self.tmp.name) / "x_roast_tokens.json")
+        res = await poster._trending_roast_highlight(Mock(), market, "2026-12-24")
+        self.assertIsNotNone(res)
+        key, text, card = res
+        self.assertIn("$CATWIF", text)
+        self.assertTrue(key.startswith("roast:2026-12-24:"))
+        with Image.open(io.BytesIO(card)) as img:
+            self.assertEqual((img.size, img.format), ((1200, 675), "PNG"))
+
 
 if __name__ == "__main__":
     unittest.main()
